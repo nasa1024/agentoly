@@ -1,0 +1,210 @@
+services:
+  postgres:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: agent_poly
+      POSTGRES_USER: agent_poly_owner
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_owner_password
+      PGDATA: /var/lib/postgresql/data/pgdata
+    secrets:
+      - postgres_owner_password
+      - api_db_password
+      - runtime_db_password
+      - worker_db_password
+    volumes:
+      - agent_poly_pgdata:/var/lib/postgresql/data
+      - ./postgres/001_roles.sh:/docker-entrypoint-initdb.d/001_roles.sh:ro
+    networks: [agent_poly_internal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agent_poly_owner -d agent_poly"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 320m
+    cpus: 0.25
+    security_opt: ["no-new-privileges:true"]
+
+  migrate:
+    image: agent-poly-backend:${AGENT_POLY_IMAGE_TAG:?set AGENT_POLY_IMAGE_TAG}
+    command: ["agent-poly-migrate"]
+    environment:
+      AGENT_POLY_ENV: development
+      AGENT_POLY_PROCESS_ROLE: migrate
+      AGENT_POLY_DATABASE_URL_FILE: /run/secrets/owner_database_url
+    secrets: [owner_database_url]
+    networks: [agent_poly_internal]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    mem_limit: 192m
+    cpus: 0.20
+    read_only: true
+    tmpfs: ["/tmp:size=16m,noexec,nosuid"]
+    security_opt: ["no-new-privileges:true"]
+
+  api:
+    image: agent-poly-backend:${AGENT_POLY_IMAGE_TAG:?set AGENT_POLY_IMAGE_TAG}
+    command: ["agent-poly-api"]
+    restart: unless-stopped
+    environment:
+      AGENT_POLY_ENV: shadow
+      AGENT_POLY_PROCESS_ROLE: api
+      AGENT_POLY_CONTAINERIZED: "true"
+      AGENT_POLY_MODE: SHADOW
+      AGENT_POLY_API_HOST: 0.0.0.0
+      AGENT_POLY_API_PORT: "8820"
+      AGENT_POLY_DATABASE_URL_FILE: /run/secrets/api_database_url
+      AGENT_POLY_CONTROL_TOKEN_FILE: /run/secrets/control_token
+      AGENT_POLY_FRONTEND_ORIGIN: http://127.0.0.1:3820
+      AGENT_POLY_BUILD_SHA: ${AGENT_POLY_BUILD_SHA:?set AGENT_POLY_BUILD_SHA}
+      AGENT_POLY_DECISION_POLICY_HASH: ${AGENT_POLY_DECISION_POLICY_HASH:?set policy hash}
+      AGENT_POLY_RISK_POLICY_HASH: ${AGENT_POLY_RISK_POLICY_HASH:?set risk hash}
+      AGENT_POLY_MODEL_CONTRACT_HASH: ${AGENT_POLY_MODEL_CONTRACT_HASH:?set model hash}
+      AGENT_POLY_AGENT_ENABLED: "true"
+    secrets: [api_database_url, control_token]
+    networks: [agent_poly_internal]
+    ports: ["127.0.0.1:8820:8820"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8820/api/v2/health', timeout=2)",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+    mem_limit: 192m
+    cpus: 0.20
+    read_only: true
+    tmpfs: ["/tmp:size=32m,noexec,nosuid"]
+    security_opt: ["no-new-privileges:true"]
+
+  runtime:
+    image: agent-poly-backend:${AGENT_POLY_IMAGE_TAG:?set AGENT_POLY_IMAGE_TAG}
+    command: ["agent-poly-runtime"]
+    restart: unless-stopped
+    environment:
+      AGENT_POLY_ENV: shadow
+      AGENT_POLY_PROCESS_ROLE: runtime
+      AGENT_POLY_CONTAINERIZED: "true"
+      AGENT_POLY_MODE: SHADOW
+      AGENT_POLY_DATABASE_URL_FILE: /run/secrets/runtime_database_url
+      AGENT_POLY_POLICY_PUBLIC_KEY_FILE: /run/secrets/rotation_policy_public_key
+      AGENT_POLY_ROTATION_POLICY_FILE: /run/secrets/rotation_policy
+      AGENT_POLY_POLYMARKET_CLOB_BASE_URL: https://clob.polymarket.com
+      AGENT_POLY_BUILD_SHA: ${AGENT_POLY_BUILD_SHA:?set AGENT_POLY_BUILD_SHA}
+      AGENT_POLY_DECISION_POLICY_HASH: ${AGENT_POLY_DECISION_POLICY_HASH:?set policy hash}
+      AGENT_POLY_RISK_POLICY_HASH: ${AGENT_POLY_RISK_POLICY_HASH:?set risk hash}
+      AGENT_POLY_MODEL_CONTRACT_HASH: ${AGENT_POLY_MODEL_CONTRACT_HASH:?set model hash}
+      AGENT_POLY_AGENT_ENABLED: "true"
+      AGENT_POLY_MARKET_SCAN_INTERVAL_SECONDS: "300"
+      AGENT_POLY_SHADOW_EXECUTION_ENABLED: "true"
+      AGENT_POLY_SHADOW_GEO_ALLOWED: "true"
+      AGENT_POLY_BOOK_POLL_INTERVAL_SECONDS: "5"
+      AGENT_POLY_SHADOW_BOOK_MAX_AGE_SECONDS: "10"
+    secrets:
+      - runtime_database_url
+      - rotation_policy_public_key
+      - rotation_policy
+    networks: [agent_poly_internal]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    mem_limit: 384m
+    cpus: 0.60
+    read_only: true
+    tmpfs: ["/tmp:size=32m,noexec,nosuid"]
+    security_opt: ["no-new-privileges:true"]
+
+  agent-worker:
+    image: agent-poly-backend:${AGENT_POLY_IMAGE_TAG:?set AGENT_POLY_IMAGE_TAG}
+    command: ["agent-poly-worker"]
+    restart: unless-stopped
+    environment:
+      AGENT_POLY_ENV: shadow
+      AGENT_POLY_PROCESS_ROLE: worker
+      AGENT_POLY_CONTAINERIZED: "true"
+      AGENT_POLY_MODE: SHADOW
+      AGENT_POLY_DATABASE_URL_FILE: /run/secrets/worker_database_url
+      AGENT_POLY_AGENT_ENABLED: "true"
+      AGENT_POLY_ALLOW_FAKE_MODEL: ${AGENT_POLY_ALLOW_FAKE_MODEL:?set fake model allowance}
+      AGENT_POLY_MODEL_PROVIDER: ${AGENT_POLY_MODEL_PROVIDER:?set model provider}
+      AGENT_POLY_MODEL_NAME: ${AGENT_POLY_MODEL_NAME:?set model name}
+      AGENT_POLY_MODEL_BASE_URL: ${AGENT_POLY_MODEL_BASE_URL:?set model base URL}
+      AGENT_POLY_MODEL_API_KEY_FILE: /run/secrets/model_api_key
+      AGENT_POLY_MODEL_CONTRACT_HASH: ${AGENT_POLY_MODEL_CONTRACT_HASH:?set model hash}
+      AGENT_POLY_BUILD_SHA: ${AGENT_POLY_BUILD_SHA:?set AGENT_POLY_BUILD_SHA}
+      AGENT_POLY_DECISION_POLICY_HASH: ${AGENT_POLY_DECISION_POLICY_HASH:?set policy hash}
+      AGENT_POLY_RISK_POLICY_HASH: ${AGENT_POLY_RISK_POLICY_HASH:?set risk hash}
+    secrets: [worker_database_url, model_api_key]
+    networks: [agent_poly_internal]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    mem_limit: 512m
+    cpus: 0.40
+    read_only: true
+    tmpfs: ["/tmp:size=64m,noexec,nosuid"]
+    security_opt: ["no-new-privileges:true"]
+
+  frontend:
+    image: agent-poly-frontend:${AGENT_POLY_IMAGE_TAG:?set AGENT_POLY_IMAGE_TAG}
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      HOSTNAME: 0.0.0.0
+      PORT: "3820"
+      AGENT_POLY_API_BASE_URL: http://api:8820
+      AGENT_POLY_CONTROL_TOKEN_FILE: /run/secrets/control_token
+      AGENT_POLY_PUBLIC_BUILD_SHA: ${AGENT_POLY_BUILD_SHA:?set AGENT_POLY_BUILD_SHA}
+    secrets: [control_token]
+    networks: [agent_poly_internal]
+    ports: ["127.0.0.1:3820:3820"]
+    depends_on:
+      api:
+        condition: service_healthy
+    mem_limit: 128m
+    cpus: 0.15
+    read_only: true
+    tmpfs: ["/tmp:size=32m,noexec,nosuid"]
+    security_opt: ["no-new-privileges:true"]
+
+networks:
+  agent_poly_internal:
+    internal: false
+
+volumes:
+  agent_poly_pgdata:
+
+secrets:
+  postgres_owner_password:
+    file: ../secrets/shadow/postgres_owner_password
+  api_db_password:
+    file: ../secrets/shadow/api_db_password
+  runtime_db_password:
+    file: ../secrets/shadow/runtime_db_password
+  worker_db_password:
+    file: ../secrets/shadow/worker_db_password
+  owner_database_url:
+    file: ../secrets/shadow/owner_database_url
+  api_database_url:
+    file: ../secrets/shadow/api_database_url
+  runtime_database_url:
+    file: ../secrets/shadow/runtime_database_url
+  worker_database_url:
+    file: ../secrets/shadow/worker_database_url
+  model_api_key:
+    file: ../secrets/shadow/model_api_key
+  control_token:
+    file: ../secrets/shadow/control_token
+  rotation_policy_public_key:
+    file: ../secrets/shadow/rotation_policy_public_key.pem
+  rotation_policy:
+    file: ../secrets/shadow/rotation_policy.json

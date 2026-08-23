@@ -1,0 +1,12 @@
+"use client";
+
+import { list, money, record, shortHash } from "@/lib/data";
+import { useResource } from "@/lib/use-resource";
+import { DataTable, Metric, PageHeader, Panel, ResourceBoundary, Status } from "@/components/ui";
+
+export function PortfolioView() {
+  const resource = useResource("portfolio");
+  const data = record(resource.data); const strategies = list(data.strategies); const positions = list(data.positions);
+  return <div className="page"><PageHeader eyebrow="CAPITAL / STRATEGIES" title="Portfolio" description="Agent-managed allocation with deterministic 50 / 200 / 3 limits." resource={resource}/><ResourceBoundary resource={resource}><div className="metric-grid"><Metric label="Active markets" value={String(strategies.filter((item)=>record(item).lifecycle !== "STOPPED").length)} hint="Hard cap 3"/><Metric label="Base capital" value="50 pUSD" hint="Per Agent strategy"/><Metric label="Agent ceiling" value="200 pUSD" hint="Includes residual exits"/><Metric label="Open positions" value={String(positions.length)} hint="Evidence-backed inventory"/></div><div className="dashboard-grid"><Panel title="Strategies" meta="CAS LIFECYCLE" className="span-8"><DataTable rows={strategies} columns={[{key:"lifecycle",label:"Lifecycle",render:(row)=><Status value={row.lifecycle}/>},{key:"condition_id",label:"Condition",render:(row)=><code>{shortHash(row.condition_id)}</code>},{key:"allocated_capital_pusd",label:"Capital",render:(row)=>money(row.allocated_capital_pusd)},{key:"expected_daily_pusd",label:"Expected / day",render:(row)=>money(row.expected_daily_pusd)}]} /></Panel><Panel title="Exposure rules" meta="FIXED" className="span-4"><div className="rule-list"><div><strong>3</strong><span>maximum concurrent markets</span></div><div><strong>50</strong><span>pUSD deterministic base allocation</span></div><div><strong>200</strong><span>pUSD total including residual CLOSE_ONLY</span></div><div><strong>24h</strong><span>re-entry cooldown after stop</span></div></div></Panel><Panel title="Positions" meta="AUTHORITATIVE SNAPSHOT" className="span-12"><DataTable rows={positions} columns={[{key:"condition_id",label:"Condition",render:(row)=><code>{shortHash(row.condition_id)}</code>},{key:"token_id",label:"Token",render:(row)=><code>{shortHash(row.token_id)}</code>},{key:"quantity",label:"Quantity"},{key:"average_cost_pusd",label:"Average cost",render:(row)=>money(row.average_cost_pusd)},{key:"generation",label:"Generation"}]} /></Panel></div></ResourceBoundary></div>;
+}
+

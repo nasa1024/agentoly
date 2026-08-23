@@ -1,0 +1,20 @@
+{
+  "source_repository": "/Volumes/ORICO/workspace/poly-provider",
+  "source_commit": "de5905101a91c4954270aa2e2abfd739ef1c8228",
+  "source_tree": "88f4d70148e47354b0de8b871425401558644251",
+  "source_commit_subject": "feat: add pinned realtime live policy",
+  "source_commit_timestamp": "2026-08-10T02:00:31+08:00",
+  "source_pyproject_sha256": "07b015856db42ee940e7e8d04d2eb4db27a8f7a78a1957d76fa7118175e32742",
+  "source_uv_lock_sha256": "d541be8b7623f11483c0827efc375ec13577be6b766c73b7541a3b3cde9c959e",
+  "source_frontend_package_sha256": "b54f4a93d26c149ee330dacf3764c7583dc842a7a2a960388ee32b68f86d7b7b",
+  "source_frontend_lock_sha256": "4bb4f09aa700da3fa0d3e9fb6377f84ec51f37944e6bcfb247565f64176b706e",
+  "baseline_command": "APP_ENV=test PYTHONPATH=. python -m pytest (from git archive)",
+  "baseline_collected": 2477,
+  "baseline_passed": 2401,
+  "baseline_skipped": 76,
+  "baseline_warnings": 1,
+  "baseline_duration_seconds": "46.65",
+  "captured_at": "2026-08-10T00:00:00+08:00",
+  "migration_rule": "Only immutable objects from source_commit may be used; never copy the mutable source worktree."
+}
+
