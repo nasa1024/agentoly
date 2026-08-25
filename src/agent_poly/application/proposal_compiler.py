@@ -35,6 +35,7 @@ class ProposalCompiler:
             await self._repository.record_proposal_validation(
                 proposal_id=proposal.proposal_id,
                 status="EXPIRED",
+                policy_sha256=None,
                 reasons=("PROPOSAL_EXPIRED",),
                 intent=None,
             )
@@ -43,6 +44,7 @@ class ProposalCompiler:
             await self._repository.record_proposal_validation(
                 proposal_id=proposal.proposal_id,
                 status="REJECTED",
+                policy_sha256=None,
                 reasons=("PROPOSAL_MODEL_CONTRACT_MISMATCH",),
                 intent=None,
             )
@@ -54,6 +56,7 @@ class ProposalCompiler:
             await self._repository.record_proposal_validation(
                 proposal_id=proposal.proposal_id,
                 status="REJECTED",
+                policy_sha256=None if policy is None else policy.policy.sha256(),
                 reasons=(reason,),
                 intent=None,
             )
@@ -96,6 +99,7 @@ class ProposalCompiler:
         await self._repository.record_proposal_validation(
             proposal_id=proposal.proposal_id,
             status="ACCEPTED" if result.allowed else "REJECTED",
+            policy_sha256=policy.policy.sha256(),
             reasons=result.reasons,
             intent=intent,
         )

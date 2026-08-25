@@ -42,6 +42,38 @@ async def test_postgres_shadow_fill_is_fenced_atomic_and_generation_idempotent(
                positions_generation=0,open_orders_generation=0,cash_generation=0,
                heartbeat_at=NULL,started_at=NULL,last_error=NULL WHERE singleton"""
         )
+        claim_key = f"postgres-provider-claim-{uuid4()}"
+        claim_expiry = fixed_now + timedelta(days=365)
+        assert await repository.pin_idempotent_request(
+            scope="postgres-provider-claim",
+            key=claim_key,
+            request_sha256="a" * 64,
+            expires_at=claim_expiry,
+        )
+        assert await repository.pin_idempotent_request(
+            scope="postgres-provider-claim",
+            key=claim_key,
+            request_sha256="a" * 64,
+            expires_at=claim_expiry,
+        )
+        assert not await repository.pin_idempotent_request(
+            scope="postgres-provider-claim",
+            key=claim_key,
+            request_sha256="b" * 64,
+            expires_at=claim_expiry,
+        )
+        claim = await repository._pool.fetchrow(
+            """SELECT request_sha256,response_status,response_body
+               FROM agent_poly.idempotency_keys
+               WHERE scope=$1 AND idempotency_key=$2""",
+            "postgres-provider-claim",
+            claim_key,
+        )
+        assert dict(claim) == {
+            "request_sha256": "a" * 64,
+            "response_status": 102,
+            "response_body": {"state": "CLAIMED"},
+        }
         candidate = make_candidate(fixed_now, condition_id="postgres-shadow")
         frozen = make_snapshot(fixed_now, candidate)
         await repository.replace_markets(snapshot=frozen)

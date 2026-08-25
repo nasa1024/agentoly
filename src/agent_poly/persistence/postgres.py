@@ -259,6 +259,13 @@ class PostgresRepository:
         )
         return [self._proposal(row) for row in rows]
 
+    async def get_agent_proposal(self, *, proposal_id: UUID) -> AgentProposalRecord | None:
+        row = await self._pool.fetchrow(
+            "SELECT * FROM agent_poly.agent_proposals WHERE proposal_id=$1",
+            proposal_id,
+        )
+        return None if row is None else self._proposal(row)
+
     async def get_latest_snapshot(self) -> FrozenCandidateSnapshot | None:
         snapshot_id = await self._pool.fetchval(
             """SELECT source_snapshot_id FROM agent_poly.markets
@@ -697,6 +704,7 @@ class PostgresRepository:
         *,
         proposal_id: UUID,
         status: str,
+        policy_sha256: str | None,
         reasons: tuple[str, ...],
         intent: RotationIntentRecord | None,
     ) -> None:
@@ -704,12 +712,13 @@ class PostgresRepository:
             changed = await connection.fetchval(
                 """
                 UPDATE agent_poly.agent_proposals
-                SET validation_status=$2,rejection_reasons=$3::jsonb
+                SET validation_status=$2,validation_policy_sha256=$3,rejection_reasons=$4::jsonb
                 WHERE proposal_id=$1 AND validation_status='PENDING'
                 RETURNING proposal_id
                 """,
                 proposal_id,
                 status,
+                policy_sha256,
                 _json(reasons),
             )
             if changed is None:
@@ -863,6 +872,38 @@ class PostgresRepository:
         if row["request_sha256"] != request_sha256:
             raise RuntimeError("IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST")
         return IdempotentResponse(status_code=row["response_status"], body=row["response_body"])
+
+    async def pin_idempotent_request(
+        self,
+        *,
+        scope: str,
+        key: str,
+        request_sha256: str,
+        expires_at: Any,
+    ) -> bool:
+        """Atomically reserve a key for one request without recording a terminal result."""
+
+        row = await self._pool.fetchrow(
+            """
+            INSERT INTO agent_poly.idempotency_keys AS existing(
+                scope,idempotency_key,request_sha256,response_status,response_body,expires_at
+            ) VALUES($1,$2,$3,102,$4::jsonb,$5)
+            ON CONFLICT(scope,idempotency_key) DO UPDATE
+            SET request_sha256=existing.request_sha256
+            RETURNING request_sha256,response_status,response_body
+            """,
+            scope,
+            key,
+            request_sha256,
+            _json({"state": "CLAIMED"}),
+            require_utc(expires_at, field="expires_at"),
+        )
+        return bool(
+            row is not None
+            and row["request_sha256"] == request_sha256
+            and row["response_status"] == 102
+            and row["response_body"] == {"state": "CLAIMED"}
+        )
 
     async def put_idempotent_response(
         self,
@@ -1348,6 +1389,9 @@ class PostgresRepository:
             generated_at=row["generated_at"],
             expires_at=row["expires_at"],
             validation_status=row["validation_status"],
+            validation_policy_sha256=(
+                row["validation_policy_sha256"] if "validation_policy_sha256" in row else None
+            ),
             rejection_reasons=tuple(row["rejection_reasons"]),
         )
 

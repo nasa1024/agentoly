@@ -54,6 +54,7 @@ class AgentProposalRecord(DecimalModel):
     generated_at: datetime
     expires_at: datetime
     validation_status: str = "PENDING"
+    validation_policy_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     rejection_reasons: tuple[str, ...] = ()
 
     @field_validator("generated_at", "expires_at")

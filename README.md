@@ -14,9 +14,44 @@ explicitly separate acceptance and authorization step.
   advice. It has no filesystem, shell, network tool, subagent, memory, order, or risk tool.
 - Model/provider failure becomes `HOLD`; no automatic provider fallback is allowed.
 - Runtime applies proposals only through a verified offline-signed rotation envelope.
+- The optional `poly-provider` bridge is disabled by default and is not wired into the SHADOW
+  runtime loop. It can serialize only condition IDs, caller-provided relative weights, decision, TTL, and
+  evidence hashes under a dedicated HMAC; it never receives an Operator Password.
+  `HOLD` is a no-op that preserves the current Provider portfolio; it cannot encode removals,
+  lifecycle changes, or a quote tick. Provider-owned safety enforcement remains independent.
+  The snapshot hash is signed audit lineage from the deterministic compiler, not an independently
+  verified `poly-provider` market-snapshot attestation.
 - UNKNOWN orders freeze the account. Unconfirmed cancellation retains reservation. CLOSE_ONLY
   may sell only evidenced inventory. Every new BUY re-checks all final-boundary gates.
 - SHADOW execution has compile-time/runtime tripwires against submit, cancel, or heartbeat calls.
+
+## Explicit Provider publication
+
+The `poly-provider` bridge is an opt-in, one-shot operation. It is never called by
+`agent-poly-runtime` or any background scheduler. Keep `AGENT_POLY_POLY_PROVIDER_PROPOSAL_ENABLED`
+false unless a separately reviewed deployment has mounted the dedicated HMAC secret and pinned the
+exact Provider policy hash.
+
+After a proposal has been deterministically compiled as `ACCEPTED`, an operator may publish it
+explicitly:
+
+```bash
+AGENT_POLY_PROCESS_ROLE=runtime \
+AGENT_POLY_POLY_PROVIDER_PROPOSAL_ENABLED=true \
+agent-poly-provider-proposal \
+  --proposal-id 123e4567-e89b-12d3-a456-426614174000 \
+  --decision CAUTIOUS \
+  --weight condition-a=0.4 \
+  --weight condition-b=0.6
+```
+
+Weights must be supplied in the accepted proposal's target order and sum exactly to one. `HOLD`
+requires no weights and cannot remove or reconfigure Provider strategies. The publisher binds the
+request to the policy hash recorded when the signed policy was verified, durably pins the exact
+request hash before delivery, and persists a successful response separately for local replay. An
+unknown delivery is not recorded as success: an explicit retry must reproduce the pinned request
+and reuse `agent-poly:<proposal-id>`; changed weights or decision fail closed. The bridge does not
+retry in the background or generate a new key.
 
 ## Local development
 
@@ -42,4 +77,3 @@ Compose file. Postgres has no host port.
 - `frontend`: same-origin operator UI and server-side control-token BFF.
 
 See `docs/adr/` for the locked source baseline and safety decisions.
-

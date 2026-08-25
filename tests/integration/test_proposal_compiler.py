@@ -82,6 +82,7 @@ async def test_signed_policy_compiles_proposal_to_intent(fixed_now: datetime) ->
     assert await compiler.compile_once(now=fixed_now)
     compiled = repository.proposals[proposal.proposal_id]
     assert compiled.validation_status == "ACCEPTED"
+    assert compiled.validation_policy_sha256 == signed.policy.sha256()
     assert len(repository.pending_intents) == 1
     assert repository.pending_intents[0].additions == ("new",)
 

@@ -201,6 +201,9 @@ class InMemoryRepository:
             :limit
         ]
 
+    async def get_agent_proposal(self, *, proposal_id: UUID) -> AgentProposalRecord | None:
+        return self.proposals.get(proposal_id)
+
     async def get_latest_snapshot(self) -> FrozenCandidateSnapshot | None:
         return self.snapshot
 
@@ -407,6 +410,7 @@ class InMemoryRepository:
         *,
         proposal_id: UUID,
         status: str,
+        policy_sha256: str | None,
         reasons: tuple[str, ...],
         intent: RotationIntentRecord | None,
     ) -> None:
@@ -414,7 +418,11 @@ class InMemoryRepository:
         if proposal is None or proposal.validation_status != "PENDING":
             return
         self.proposals[proposal_id] = proposal.model_copy(
-            update={"validation_status": status, "rejection_reasons": reasons}
+            update={
+                "validation_status": status,
+                "validation_policy_sha256": policy_sha256,
+                "rejection_reasons": reasons,
+            }
         )
         if intent is not None:
             self.pending_intents.append(intent)
@@ -490,6 +498,29 @@ class InMemoryRepository:
         if item[0] != request_sha256:
             raise RuntimeError("IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST")
         return item[1]
+
+    async def pin_idempotent_request(
+        self,
+        *,
+        scope: str,
+        key: str,
+        request_sha256: str,
+        expires_at: datetime,
+    ) -> bool:
+        """Atomically reserve a key for one request without inventing a success response."""
+
+        marker = IdempotentResponse(status_code=102, body={"state": "CLAIMED"})
+        expires = require_utc(expires_at, field="expires_at")
+        async with self._lock:
+            item = self.idempotency.setdefault(
+                (scope, key),
+                (request_sha256, marker, expires),
+            )
+            return (
+                item[0] == request_sha256
+                and item[1].status_code == 102
+                and item[1].body == {"state": "CLAIMED"}
+            )
 
     async def put_idempotent_response(
         self,

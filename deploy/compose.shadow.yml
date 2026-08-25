@@ -99,6 +99,9 @@ services:
       AGENT_POLY_POLICY_PUBLIC_KEY_FILE: /run/secrets/rotation_policy_public_key
       AGENT_POLY_ROTATION_POLICY_FILE: /run/secrets/rotation_policy
       AGENT_POLY_POLYMARKET_CLOB_BASE_URL: https://clob.polymarket.com
+      # Proposal publication can reach the real execution service, so SHADOW keeps it visibly
+      # disabled unless a separate reviewed deployment explicitly mounts the dedicated secret.
+      AGENT_POLY_POLY_PROVIDER_PROPOSAL_ENABLED: "false"
       AGENT_POLY_BUILD_SHA: ${AGENT_POLY_BUILD_SHA:?set AGENT_POLY_BUILD_SHA}
       AGENT_POLY_DECISION_POLICY_HASH: ${AGENT_POLY_DECISION_POLICY_HASH:?set policy hash}
       AGENT_POLY_RISK_POLICY_HASH: ${AGENT_POLY_RISK_POLICY_HASH:?set risk hash}
