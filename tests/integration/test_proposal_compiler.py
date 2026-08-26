@@ -9,7 +9,7 @@ import pytest
 from agent_poly.application.proposal_compiler import ProposalCompiler
 from agent_poly.application.records import AgentProposalRecord
 from agent_poly.config import Environment, Settings
-from agent_poly.domain.enums import AgentDecision, Lifecycle
+from agent_poly.domain.enums import AgentMode, Lifecycle
 from agent_poly.domain.models import StrategyState
 from agent_poly.persistence.memory import InMemoryRepository
 from tests.conftest import make_candidate, make_signed_policy, make_snapshot
@@ -46,12 +46,11 @@ async def seed_proposal(
     proposal = AgentProposalRecord(
         proposal_id=uuid4(),
         job_id=job.job_id,
-        decision=AgentDecision.REBALANCE,
+        mode=AgentMode.NORMAL,
         target_condition_ids=(target,),
-        rationale_by_condition={target: "higher deterministic expected daily"},
+        relative_weights=(Decimal("1"),),
         portfolio_rationale="bounded rotation",
         confidence=Decimal("0.7"),
-        risk_notes=(),
         snapshot_sha256=snapshot.sha256(),
         model_contract_sha256="model",
         provider="fake",

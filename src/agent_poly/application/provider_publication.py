@@ -8,8 +8,6 @@ from agent_poly.adapters.poly_provider import (
     PolyProviderProposalRejected,
     PolyProviderProposalResponse,
     PolyProviderProposalStatusUnknown,
-    ProviderConditionTarget,
-    ProviderDecision,
     parse_provider_proposal_response,
     proposal_envelope,
     provider_proposal_request_sha256,
@@ -47,8 +45,6 @@ class PolyProviderProposalPublisher:
         self,
         *,
         proposal_id: UUID,
-        decision: ProviderDecision,
-        conditions: tuple[ProviderConditionTarget, ...],
         now: datetime | None = None,
     ) -> PolyProviderProposalResponse:
         """Publish one already-accepted proposal and safely replay the same request.
@@ -62,6 +58,8 @@ class PolyProviderProposalPublisher:
         proposal = await self._repository.get_agent_proposal(proposal_id=proposal_id)
         if proposal is None:
             raise PolyProviderProposalRejected("PROPOSAL_NOT_FOUND")
+        if proposal.validation_status != "ACCEPTED" or proposal.rejection_reasons:
+            raise PolyProviderProposalRejected("PROPOSAL_NOT_DETERMINISTICALLY_ACCEPTED")
         policy_sha256 = proposal.validation_policy_sha256
         if not policy_sha256:
             raise PolyProviderProposalRejected("PROPOSAL_POLICY_BINDING_MISSING")
@@ -71,8 +69,6 @@ class PolyProviderProposalPublisher:
             envelope = proposal_envelope(
                 proposal,
                 policy_sha256=policy_sha256,
-                decision=decision,
-                conditions=conditions,
             )
         except PolyProviderProposalRejected:
             raise

@@ -156,11 +156,13 @@
 - 报价/订单意图携带代际；与当前代际不一致 → `SNAPSHOT_GENERATION_STALE`。
 - proposal 超过 `PROPOSAL_TTL_SECONDS`（≤600s）未被编译 → intent 记 `EXPIRED`。
 
-### R3 Agent 选择契约（正式规格；当前实现有偏差）
+### R3 Agent 选择契约（现状固化）
 
-- 输出 schema 仅四字段：`decision`（HOLD/REBALANCE）、`target_condition_ids`（≤3 且互异）、`portfolio_rationale`（≤4000 字符）、`confidence`（0–1）。无价格、数量、订单、资金字段。
-- 当前代码中的模型字段 `rationale_by_condition` 与 `risk_notes` 不属于正式 schema，迁移时必须移除；候选拒绝原因、风险说明和校验理由由确定性 compiler 产生并持久化，不接受模型自报风险作为证据。
-- HOLD 不得携带 target；REBALANCE 必须携带 ≥1 个 target。
+- 输出 schema 仅五字段：`mode`（`NORMAL`/`CAUTIOUS`/`HOLD`）、`target_condition_ids`（≤3 且互异）、与 target 顺序严格一致且精确合计为 1 的 `relative_weights`、`portfolio_rationale`（≤4000 字符）、`confidence`（0–1）。无价格、绝对数量、订单、资金或风险上限字段。
+- `rationale_by_condition` 与 `risk_notes` 不属于模型 schema；候选拒绝原因、风险说明和校验理由由确定性 compiler 产生并持久化，不接受模型自报风险作为证据。数据库保留旧列仅用于兼容历史行，新提案固定写入 `{}` / `[]`。
+- `HOLD` 不得携带 target 或 weight；`NORMAL`/`CAUTIOUS` 必须携带 ≥1 个 target 及等长、正数、有穷、≤1 的有序权重。
+- 内部轮换动作不由模型或 CLI 单独提供：`HOLD` 派生 `HOLD`，`NORMAL`/`CAUTIOUS` 派生 `REBALANCE`。显式 Provider publisher 只接受 `proposal_id`，并且只能从已 `ACCEPTED` 的持久化提案生成请求。
+- 当前 SHADOW `ProposalCompiler` 只消费派生后的 `HOLD`/`REBALANCE` 选择动作，资金仍由签名 `RotationPolicyV1` 决定；`mode` 与 `relative_weights` 仅由显式 Provider publication 路径消费。P6 Agent-SHADOW 对比因此不是 Provider 权重链路已完成的证明。
 - 候选门禁（轮换校验器）：非 closed 且 accepting_orders、非 NegRisk、非 Live 体育、midpoint ∈ [0.10, 0.90]、`expected_daily_pusd > 0` 且 `competition > 0`、`minimum_capital_pusd ≤ base_capital_pusd`、结束时间晚于"次日 UTC 00:00 + 36 小时"（证据视界）。
 - 调整幅度：新增 + 移除数量 ≤ `max_adjustments_per_job`；目标数 ≤ `max_active_markets`。
 - 改进门槛（同时有增有删时逐对比较）：新候选 `expected_daily_pusd` 相对被移除者绝对提升 ≥ 2 PUSD 且相对提升 ≥ 25%。

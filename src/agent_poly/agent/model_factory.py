@@ -104,19 +104,22 @@ class FakeContractModel(GuardedChatOpenAI):
             targets = [str(item["condition_id"]) for item in candidates[:3]]
         except (json.JSONDecodeError, KeyError, TypeError):
             targets = []
+        weights_by_count = {
+            0: [],
+            1: ["1"],
+            2: ["0.5", "0.5"],
+            3: ["0.333333333333333333", "0.333333333333333333", "0.333333333333333334"],
+        }
         return {
-            "decision": "REBALANCE" if targets else "HOLD",
+            "mode": "CAUTIOUS" if targets else "HOLD",
             "target_condition_ids": targets,
-            "rationale_by_condition": {
-                item: "Deterministic fake-model contract selection." for item in targets
-            },
+            "relative_weights": weights_by_count[len(targets)],
             "portfolio_rationale": (
                 "Deterministic SHADOW contract probe."
                 if targets
                 else "No candidates in deterministic SHADOW contract probe."
             ),
             "confidence": "0.5" if targets else "0",
-            "risk_notes": ["FAKE_MODEL_NOT_REAL_PROVIDER_EVIDENCE"],
         }
 
     def _result(self, messages: list[BaseMessage]) -> ChatResult:

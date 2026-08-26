@@ -15,7 +15,6 @@ from pydantic import Field, StringConstraints, field_validator, model_validator
 
 from agent_poly.application.records import AgentProposalRecord
 from agent_poly.config import Settings
-from agent_poly.domain.enums import AgentDecision
 from agent_poly.domain.models import DecimalModel, StrictModel
 from agent_poly.domain.types import canonical_json, require_utc
 
@@ -28,6 +27,7 @@ REQUIRED_NET_EDGE_SOURCE_KEYS = {
     "earnings",
     "rebates",
     "economics",
+    "order_scoring",
 }
 REQUIRED_NET_EDGE_RECEIPT_KEYS = {
     "position_sync_audit_id",
@@ -273,27 +273,29 @@ def proposal_envelope(
     proposal: AgentProposalRecord,
     *,
     policy_sha256: str,
-    decision: ProviderDecision,
-    conditions: tuple[ProviderConditionTarget, ...],
 ) -> PolyProviderProposalEnvelope:
     if proposal.validation_status != "ACCEPTED" or proposal.rejection_reasons:
         raise PolyProviderProposalRejected("PROPOSAL_NOT_DETERMINISTICALLY_ACCEPTED")
     if proposal.validation_policy_sha256 != policy_sha256:
         raise PolyProviderProposalRejected("PROPOSAL_POLICY_BINDING_MISMATCH")
+    if len(proposal.target_condition_ids) != len(proposal.relative_weights):
+        raise PolyProviderProposalRejected("PROPOSAL_TARGET_WEIGHT_BINDING_MISMATCH")
+    decision = ProviderDecision(proposal.mode.value)
+    conditions = tuple(
+        ProviderConditionTarget(condition_id=condition_id, weight=weight)
+        for condition_id, weight in zip(
+            proposal.target_condition_ids,
+            proposal.relative_weights,
+            strict=True,
+        )
+    )
     delta_seconds = (proposal.expires_at - proposal.generated_at).total_seconds()
     if not delta_seconds.is_integer():
         raise PolyProviderProposalRejected("PROPOSAL_TTL_NOT_WHOLE_SECONDS")
     ttl_seconds = int(delta_seconds)
     if decision is ProviderDecision.HOLD:
-        if proposal.decision is not AgentDecision.HOLD:
-            raise PolyProviderProposalRejected("PROPOSAL_HOLD_DECISION_MISMATCH")
-        if proposal.target_condition_ids:
-            raise PolyProviderProposalRejected("PROPOSAL_HOLD_HAS_TARGETS")
-    else:
-        if proposal.decision is not AgentDecision.REBALANCE:
-            raise PolyProviderProposalRejected("PROPOSAL_ALLOCATION_DECISION_MISMATCH")
-        if tuple(target.condition_id for target in conditions) != proposal.target_condition_ids:
-            raise PolyProviderProposalRejected("PROPOSAL_TARGET_BINDING_MISMATCH")
+        if proposal.target_condition_ids or proposal.relative_weights:
+            raise PolyProviderProposalRejected("PROPOSAL_HOLD_BINDING_INVALID")
     try:
         return PolyProviderProposalEnvelope(
             decision=decision,
@@ -381,10 +383,34 @@ def _validate_response_honesty(
         raw_ran = result.tick.get("ran")
         if not isinstance(raw_ran, bool):
             raise PolyProviderProposalStatusUnknown("POLY_PROVIDER_TICK_EVIDENCE_INVALID")
+        raw_tokens = result.tick.get("tokens")
+        if not isinstance(raw_tokens, list):
+            raise PolyProviderProposalStatusUnknown("POLY_PROVIDER_TICK_EVIDENCE_INVALID")
+        token_strategy_ids: set[str] = set()
+        for raw_token in raw_tokens:
+            if not isinstance(raw_token, dict):
+                raise PolyProviderProposalStatusUnknown("POLY_PROVIDER_TICK_EVIDENCE_INVALID")
+            token_strategy_id = raw_token.get("strategy_id")
+            if (
+                not isinstance(token_strategy_id, str)
+                or not token_strategy_id
+                or token_strategy_id != token_strategy_id.strip()
+            ):
+                raise PolyProviderProposalStatusUnknown("POLY_PROVIDER_TICK_EVIDENCE_INVALID")
+            if token_strategy_id not in strategy_owners:
+                raise PolyProviderProposalStatusUnknown("POLY_PROVIDER_TICK_SCOPE_MISMATCH")
+            token_strategy_ids.add(token_strategy_id)
         raw_blocked_code = result.tick.get("blocked_code")
         if raw_ran:
             if raw_blocked_code is not None:
                 raise PolyProviderProposalStatusUnknown("POLY_PROVIDER_TICK_EVIDENCE_INVALID")
+            running_strategy_ids = {
+                target.strategy_id
+                for target in result.targets
+                if target.state is ProviderTargetState.RUNNING and target.strategy_id is not None
+            }
+            if not running_strategy_ids.issubset(token_strategy_ids):
+                raise PolyProviderProposalStatusUnknown("POLY_PROVIDER_TICK_EVIDENCE_INCOMPLETE")
         elif (
             not isinstance(raw_blocked_code, str)
             or not raw_blocked_code
@@ -439,15 +465,10 @@ class PolyProviderProposalClient:
     async def submit(
         self,
         proposal: AgentProposalRecord,
-        *,
-        decision: ProviderDecision,
-        conditions: tuple[ProviderConditionTarget, ...],
     ) -> PolyProviderProposalResponse:
         envelope = proposal_envelope(
             proposal,
             policy_sha256=self._settings.poly_provider_proposal_policy_sha256,
-            decision=decision,
-            conditions=conditions,
         )
         return await self.submit_envelope(proposal_id=proposal.proposal_id, envelope=envelope)
 

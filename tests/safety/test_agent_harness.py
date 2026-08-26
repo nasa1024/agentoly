@@ -89,12 +89,11 @@ def job(fixed_now: datetime, *, question: str | None = None) -> AgentJob:
 
 def hold_output(**extra: Any) -> dict[str, Any]:
     return {
-        "decision": "HOLD",
+        "mode": "HOLD",
         "target_condition_ids": [],
-        "rationale_by_condition": {},
+        "relative_weights": [],
         "portfolio_rationale": "Insufficient evidence; hold.",
         "confidence": "0.2",
-        "risk_notes": ["bounded"],
         **extra,
     }
 

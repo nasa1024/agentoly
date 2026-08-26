@@ -4,7 +4,7 @@ from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from agent_poly.domain.enums import AgentDecision
+from agent_poly.domain.enums import AgentMode
 
 
 class AgentPlanOutput(BaseModel):
@@ -16,12 +16,11 @@ class AgentPlanOutput(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    decision: AgentDecision
+    mode: AgentMode
     target_condition_ids: list[str] = Field(default_factory=list, max_length=3)
-    rationale_by_condition: dict[str, str] = Field(default_factory=dict)
+    relative_weights: list[Decimal] = Field(default_factory=list, max_length=3)
     portfolio_rationale: str = Field(min_length=1, max_length=4000)
     confidence: Decimal = Field(ge=0, le=1)
-    risk_notes: list[str] = Field(default_factory=list, max_length=10)
 
     @field_validator("target_condition_ids")
     @classmethod
@@ -34,14 +33,21 @@ class AgentPlanOutput(BaseModel):
         return normalized
 
     @model_validator(mode="after")
-    def coherent_decision(self) -> AgentPlanOutput:
-        targets = set(self.target_condition_ids)
-        if self.decision is AgentDecision.HOLD and targets:
-            raise ValueError("HOLD must not include targets")
-        if self.decision is AgentDecision.REBALANCE and not targets:
-            raise ValueError("REBALANCE requires at least one target")
-        if set(self.rationale_by_condition) - targets:
-            raise ValueError("rationale contains a condition that is not a target")
+    def coherent_mode_and_weights(self) -> AgentPlanOutput:
+        if self.mode is AgentMode.HOLD:
+            if self.target_condition_ids or self.relative_weights:
+                raise ValueError("HOLD must not include targets or relative weights")
+            return self
+        if not self.target_condition_ids:
+            raise ValueError("NORMAL/CAUTIOUS requires at least one target")
+        if len(self.relative_weights) != len(self.target_condition_ids):
+            raise ValueError("relative weights must match target order and length")
+        if any(
+            not weight.is_finite() or weight <= 0 or weight > 1 for weight in self.relative_weights
+        ):
+            raise ValueError("relative weights must be finite, greater than zero, and at most one")
+        if sum(self.relative_weights, Decimal("0")) != Decimal("1"):
+            raise ValueError("relative weights must sum exactly to one")
         return self
 
 

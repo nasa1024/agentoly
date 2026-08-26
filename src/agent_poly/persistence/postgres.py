@@ -17,7 +17,7 @@ from agent_poly.application.records import (
     KillSwitchState,
     RotationIntentRecord,
 )
-from agent_poly.domain.enums import AgentDecision, IntentStatus, JobStatus, Lifecycle
+from agent_poly.domain.enums import AgentDecision, AgentMode, IntentStatus, JobStatus, Lifecycle
 from agent_poly.domain.models import (
     FrozenCandidateSnapshot,
     MarketCandidate,
@@ -195,23 +195,25 @@ class PostgresRepository:
             await connection.execute(
                 """
                 INSERT INTO agent_poly.agent_proposals(
-                    proposal_id,job_id,decision,target_condition_ids,rationale_by_condition,
-                    portfolio_rationale,confidence,risk_notes,snapshot_sha256,
+                    proposal_id,job_id,decision,mode,target_condition_ids,relative_weights,
+                    rationale_by_condition,portfolio_rationale,confidence,risk_notes,snapshot_sha256,
                     model_contract_sha256,provider,model_name,input_tokens,output_tokens,
                     estimated_cost_usd,generated_at,expires_at,validation_status,rejection_reasons
                 ) VALUES(
-                    $1,$2,$3,$4::jsonb,$5::jsonb,$6,$7,$8::jsonb,$9,$10,
-                    $11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb
+                    $1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8,$9,$10::jsonb,$11,$12,
+                    $13,$14,$15,$16,$17,$18,$19,$20,$21::jsonb
                 )
                 """,
                 proposal.proposal_id,
                 proposal.job_id,
                 proposal.decision.value,
+                proposal.mode.value,
                 _json(proposal.target_condition_ids),
-                _json(proposal.rationale_by_condition),
+                _json(proposal.relative_weights),
+                _json({}),
                 proposal.portfolio_rationale,
                 proposal.confidence,
-                _json(proposal.risk_notes),
+                _json(()),
                 proposal.snapshot_sha256,
                 proposal.model_contract_sha256,
                 proposal.provider,
@@ -1370,15 +1372,14 @@ class PostgresRepository:
 
     @staticmethod
     def _proposal(row: asyncpg.Record) -> AgentProposalRecord:
-        return AgentProposalRecord(
+        proposal = AgentProposalRecord(
             proposal_id=row["proposal_id"],
             job_id=row["job_id"],
-            decision=AgentDecision(row["decision"]),
+            mode=AgentMode(row["mode"]),
             target_condition_ids=tuple(row["target_condition_ids"]),
-            rationale_by_condition=dict(row["rationale_by_condition"]),
+            relative_weights=tuple(row["relative_weights"]),
             portfolio_rationale=row["portfolio_rationale"],
             confidence=row["confidence"],
-            risk_notes=tuple(row["risk_notes"]),
             snapshot_sha256=row["snapshot_sha256"],
             model_contract_sha256=row["model_contract_sha256"],
             provider=row["provider"],
@@ -1394,6 +1395,9 @@ class PostgresRepository:
             ),
             rejection_reasons=tuple(row["rejection_reasons"]),
         )
+        if AgentDecision(row["decision"]) != proposal.decision:
+            raise ValueError("persisted proposal mode/action binding is invalid")
+        return proposal
 
     @staticmethod
     def _market(row: asyncpg.Record) -> MarketCandidate:

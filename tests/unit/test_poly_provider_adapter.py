@@ -25,7 +25,7 @@ from agent_poly.adapters.poly_provider import (
 )
 from agent_poly.application.records import AgentProposalRecord
 from agent_poly.config import Environment, ProcessRole, Settings
-from agent_poly.domain.enums import AgentDecision
+from agent_poly.domain.enums import AgentMode
 
 SECRET_TEXT = "0123456789abcdef0123456789abcdef"
 POLICY_SHA256 = "a" * 64
@@ -36,18 +36,27 @@ ISSUED_AT = datetime(2026, 8, 25, 1, 2, 3, tzinfo=UTC)
 
 def _proposal(
     *,
-    decision: AgentDecision = AgentDecision.REBALANCE,
+    mode: AgentMode = AgentMode.CAUTIOUS,
     targets: tuple[str, ...] = ("cond-a", "cond-b"),
+    weights: tuple[Decimal, ...] | None = None,
 ) -> AgentProposalRecord:
+    if weights is None:
+        if mode is AgentMode.HOLD:
+            weights = ()
+        elif len(targets) == 1:
+            weights = (Decimal("1"),)
+        elif len(targets) == 2:
+            weights = (Decimal("0.4"), Decimal("0.6"))
+        else:
+            raise ValueError("tests with three targets must provide exact weights")
     return AgentProposalRecord(
         proposal_id=PROPOSAL_ID,
         job_id=UUID("223e4567-e89b-12d3-a456-426614174000"),
-        decision=decision,
+        mode=mode,
         target_condition_ids=targets,
-        rationale_by_condition={condition_id: "bounded selection" for condition_id in targets},
+        relative_weights=weights,
         portfolio_rationale="bounded rotation",
         confidence=Decimal("0.75"),
-        risk_notes=(),
         snapshot_sha256=SNAPSHOT_SHA256,
         model_contract_sha256="model-contract",
         provider="fake",
@@ -72,25 +81,11 @@ def _settings(secret_file: Path, **updates: object) -> Settings:
     return Settings(**values)
 
 
-def _conditions() -> tuple[ProviderConditionTarget, ...]:
-    return (
-        ProviderConditionTarget(condition_id="cond-a", weight=Decimal("0.4")),
-        ProviderConditionTarget(condition_id="cond-b", weight=Decimal("0.6")),
-    )
-
-
 async def _submit(
     client: PolyProviderProposalClient,
     proposal: AgentProposalRecord | None = None,
-    *,
-    decision: ProviderDecision = ProviderDecision.NORMAL,
-    conditions: tuple[ProviderConditionTarget, ...] | None = None,
 ):
-    return await client.submit(
-        proposal or _proposal(),
-        decision=decision,
-        conditions=_conditions() if conditions is None else conditions,
-    )
+    return await client.submit(proposal or _proposal())
 
 
 def _success_body(request: httpx.Request, *, status: str = "APPLIED") -> dict:
@@ -130,6 +125,7 @@ def _success_body(request: httpx.Request, *, status: str = "APPLIED") -> dict:
                             "earnings": "/rewards/user",
                             "rebates": "/rebates/current",
                             "economics": "/clob-markets/{condition_id}",
+                            "order_scoring": "/order-scoring",
                         },
                         "position_sync_audit_id": "position-sync-audit",
                         "calibration_snapshot_id": "calibration-snapshot",
@@ -140,7 +136,13 @@ def _success_body(request: httpx.Request, *, status: str = "APPLIED") -> dict:
             for index, target in enumerate(payload["conditions"])
         ],
         "removed": [],
-        "tick": {"ran": True},
+        "tick": {
+            "ran": True,
+            "tokens": [
+                {"strategy_id": f"strategy-{index}"}
+                for index, _target in enumerate(payload["conditions"])
+            ],
+        },
     }
 
 
@@ -171,16 +173,14 @@ def test_provider_proposal_configuration_is_default_off_and_fail_closed(tmp_path
         PolyProviderProposalClient(Settings(poly_provider_proposal_hmac_secret_file=secret_file))
 
 
-def test_rebalance_accepts_cautious_and_caller_weights_and_hold_has_no_targets() -> None:
+def test_envelope_uses_only_persisted_mode_weights_and_hold_has_no_targets() -> None:
     three = proposal_envelope(
-        _proposal(targets=("cond-a", "cond-b", "cond-c")),
-        policy_sha256=POLICY_SHA256,
-        decision=ProviderDecision.CAUTIOUS,
-        conditions=(
-            ProviderConditionTarget(condition_id="cond-a", weight=Decimal("0.2")),
-            ProviderConditionTarget(condition_id="cond-b", weight=Decimal("0.3")),
-            ProviderConditionTarget(condition_id="cond-c", weight=Decimal("0.5")),
+        _proposal(
+            mode=AgentMode.CAUTIOUS,
+            targets=("cond-a", "cond-b", "cond-c"),
+            weights=(Decimal("0.2"), Decimal("0.3"), Decimal("0.5")),
         ),
+        policy_sha256=POLICY_SHA256,
     )
     assert three.decision is ProviderDecision.CAUTIOUS
     assert tuple(target.condition_id for target in three.conditions) == (
@@ -191,10 +191,8 @@ def test_rebalance_accepts_cautious_and_caller_weights_and_hold_has_no_targets()
     assert sum((target.weight for target in three.conditions), Decimal("0")) == Decimal("1")
 
     hold = proposal_envelope(
-        _proposal(decision=AgentDecision.HOLD, targets=()),
+        _proposal(mode=AgentMode.HOLD, targets=()),
         policy_sha256=POLICY_SHA256,
-        decision=ProviderDecision.HOLD,
-        conditions=(),
     )
     assert hold.decision is ProviderDecision.HOLD
     assert hold.conditions == ()
@@ -213,8 +211,6 @@ def test_rebalance_accepts_cautious_and_caller_weights_and_hold_has_no_targets()
         proposal_envelope(
             pending,
             policy_sha256=POLICY_SHA256,
-            decision=ProviderDecision.NORMAL,
-            conditions=_conditions(),
         )
 
 
@@ -334,8 +330,6 @@ async def test_client_sends_only_dedicated_hmac_envelope_and_binds_response(
         proposal_envelope(
             _proposal(),
             policy_sha256=POLICY_SHA256,
-            decision=ProviderDecision.NORMAL,
-            conditions=_conditions(),
         )
     )
     assert len(observed) == 1
@@ -488,6 +482,54 @@ async def test_client_rejects_contradictory_tick_evidence(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tokens", "expected_code"),
+    [
+        ({"strategy_id": "strategy-0"}, "TICK_EVIDENCE_INVALID"),
+        (["not-a-token-result"], "TICK_EVIDENCE_INVALID"),
+        ([{}], "TICK_EVIDENCE_INVALID"),
+        ([{"strategy_id": " strategy-0"}], "TICK_EVIDENCE_INVALID"),
+        ([{"strategy_id": "manual-strategy"}], "TICK_SCOPE_MISMATCH"),
+    ],
+)
+async def test_client_rejects_malformed_or_out_of_scope_tick_tokens(
+    tokens: object,
+    expected_code: str,
+    tmp_path: Path,
+) -> None:
+    secret_file = tmp_path / "proposal-secret"
+    secret_file.write_text(SECRET_TEXT, encoding="utf-8")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = _success_body(request)
+        body["tick"]["tokens"] = tokens
+        return httpx.Response(200, json=body)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        client = PolyProviderProposalClient(_settings(secret_file), client=http_client)
+        with pytest.raises(PolyProviderProposalStatusUnknown, match=expected_code):
+            await _submit(client)
+
+
+@pytest.mark.asyncio
+async def test_client_rejects_successful_tick_missing_running_strategy_evidence(
+    tmp_path: Path,
+) -> None:
+    secret_file = tmp_path / "proposal-secret"
+    secret_file.write_text(SECRET_TEXT, encoding="utf-8")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = _success_body(request)
+        body["tick"]["tokens"] = []
+        return httpx.Response(200, json=body)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        client = PolyProviderProposalClient(_settings(secret_file), client=http_client)
+        with pytest.raises(PolyProviderProposalStatusUnknown, match="TICK_EVIDENCE_INCOMPLETE"):
+            await _submit(client)
+
+
+@pytest.mark.asyncio
 async def test_client_rejects_running_partial_result_when_tick_was_blocked(
     tmp_path: Path,
 ) -> None:
@@ -496,7 +538,7 @@ async def test_client_rejects_running_partial_result_when_tick_was_blocked(
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = _success_body(request, status="PARTIAL")
-        body["tick"] = {"ran": False, "blocked_code": "GLOBAL_GATE"}
+        body["tick"].update({"ran": False, "blocked_code": "GLOBAL_GATE"})
         return httpx.Response(200, json=body)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
@@ -533,11 +575,11 @@ async def test_client_rejects_provider_hold_that_mutates_the_portfolio(
             body["tick"] = {"ran": True, "blocked_code": None}
         return httpx.Response(200, json=body)
 
-    hold = _proposal(decision=AgentDecision.HOLD, targets=())
+    hold = _proposal(mode=AgentMode.HOLD, targets=())
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
         client = PolyProviderProposalClient(_settings(secret_file), client=http_client)
         with pytest.raises(PolyProviderProposalStatusUnknown, match="HOLD_STATUS_MISMATCH"):
-            await _submit(client, hold, decision=ProviderDecision.HOLD, conditions=())
+            await _submit(client, hold)
 
 
 @pytest.mark.asyncio
@@ -550,6 +592,24 @@ async def test_client_rejects_running_target_without_official_evidence_provenanc
     def handler(request: httpx.Request) -> httpx.Response:
         body = _success_body(request)
         body["targets"][0]["evidence"]["provenance"] = {}
+        return httpx.Response(200, json=body)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        client = PolyProviderProposalClient(_settings(secret_file), client=http_client)
+        with pytest.raises(PolyProviderProposalStatusUnknown, match="RESPONSE_INVALID"):
+            await _submit(client)
+
+
+@pytest.mark.asyncio
+async def test_client_rejects_running_target_without_official_order_scoring_source(
+    tmp_path: Path,
+) -> None:
+    secret_file = tmp_path / "proposal-secret"
+    secret_file.write_text(SECRET_TEXT, encoding="utf-8")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = _success_body(request)
+        del body["targets"][0]["evidence"]["provenance"]["official_sources"]["order_scoring"]
         return httpx.Response(200, json=body)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:

@@ -23,12 +23,19 @@ publication remains a separate deployment and acceptance decision.
 
 The only supported publication seam is an explicit one-shot caller (the
 `agent-poly-provider-proposal` command or its application service). The background runtime never
-invokes it. The caller supplies `NORMAL`, `CAUTIOUS`, or `HOLD` and relative weights; the accepted
-proposal's exact target IDs and the SHA-256 of the SignedRotationPolicy verified by the compiler
-remain binding. A mismatch with the configured Provider policy pin fails closed. Successful
+invokes it. The caller supplies only a proposal ID. `NORMAL`, `CAUTIOUS`, or `HOLD`, exact target
+IDs, and ordered relative weights are model-owned fields persisted in that proposal and cannot be
+overridden at publication time. The SHA-256 of the SignedRotationPolicy verified by the compiler
+also remains binding. A mismatch with the configured Provider policy pin fails closed. Successful
 responses are durably cached under the same proposal idempotency key. Before network delivery, a
 separate non-terminal claim durably pins that key to the exact request hash; an unknown delivery may
 only be replayed explicitly with the same request and key.
+
+The in-repository SHADOW compiler is intentionally a different seam. It derives the internal
+`HOLD`/`REBALANCE` action from mode and continues to allocate with signed rotation-policy limits; it
+does not apply Provider `NORMAL`/`CAUTIOUS` semantics or proposal relative weights. A staged
+Agent-SHADOW comparison is therefore selection evidence, not proof that the Provider publication
+allocation path has run.
 
 Agent `HOLD` retains its deterministic no-action meaning across the bridge: it carries no targets,
 does not remove or reconfigure existing Provider strategies, and does not request a quote tick.
