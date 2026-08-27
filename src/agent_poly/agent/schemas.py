@@ -1,10 +1,39 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    WithJsonSchema,
+    field_validator,
+    model_validator,
+)
 
 from agent_poly.domain.enums import AgentMode
+
+
+def _parse_decimal_string(value: Any) -> Decimal:
+    """Keep the tool schema portable while retaining exact Decimal validation internally."""
+
+    if isinstance(value, Decimal):
+        return value
+    if not isinstance(value, str):
+        raise ValueError("must be a decimal string")
+    try:
+        return Decimal(value)
+    except Exception as exc:
+        raise ValueError("must be a valid decimal string") from exc
+
+
+ModelDecimal = Annotated[
+    Decimal,
+    BeforeValidator(_parse_decimal_string),
+    WithJsonSchema({"type": "string", "description": "A base-10 decimal string"}),
+]
 
 
 class AgentPlanOutput(BaseModel):
@@ -18,9 +47,9 @@ class AgentPlanOutput(BaseModel):
 
     mode: AgentMode
     target_condition_ids: list[str] = Field(default_factory=list, max_length=3)
-    relative_weights: list[Decimal] = Field(default_factory=list, max_length=3)
+    relative_weights: list[ModelDecimal] = Field(default_factory=list, max_length=3)
     portfolio_rationale: str = Field(min_length=1, max_length=4000)
-    confidence: Decimal = Field(ge=0, le=1)
+    confidence: ModelDecimal
 
     @field_validator("target_condition_ids")
     @classmethod
@@ -31,6 +60,13 @@ class AgentPlanOutput(BaseModel):
         if len(normalized) != len(set(normalized)):
             raise ValueError("target condition IDs must be unique")
         return normalized
+
+    @field_validator("confidence")
+    @classmethod
+    def valid_confidence(cls, value: Decimal) -> Decimal:
+        if not value.is_finite() or value < 0 or value > 1:
+            raise ValueError("confidence must be finite and between zero and one")
+        return value
 
     @model_validator(mode="after")
     def coherent_mode_and_weights(self) -> AgentPlanOutput:

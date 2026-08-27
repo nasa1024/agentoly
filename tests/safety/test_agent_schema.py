@@ -7,6 +7,37 @@ from agent_poly.agent.schemas import AgentPlanOutput
 from agent_poly.domain.enums import AgentMode
 
 
+def test_model_schema_uses_portable_decimal_strings_without_lookaround() -> None:
+    schema = AgentPlanOutput.model_json_schema()
+    rendered = str(schema)
+    assert "(?=" not in rendered
+    assert "(?!" not in rendered
+    assert "(?<=" not in rendered
+    assert "(?<!" not in rendered
+    assert schema["properties"]["relative_weights"]["items"]["type"] == "string"
+    assert schema["properties"]["confidence"]["type"] == "string"
+
+
+def test_decimal_strings_are_parsed_exactly() -> None:
+    output = AgentPlanOutput(
+        mode=AgentMode.NORMAL,
+        target_condition_ids=["a", "b"],
+        relative_weights=["0.25", "0.75"],
+        portfolio_rationale="selection",
+        confidence="0.625",
+    )
+    assert output.relative_weights == [Decimal("0.25"), Decimal("0.75")]
+    assert output.confidence == Decimal("0.625")
+
+
+def test_json_numbers_are_rejected_for_decimal_fields() -> None:
+    with pytest.raises(ValidationError, match="decimal string"):
+        AgentPlanOutput.model_validate_json(
+            '{"mode":"NORMAL","target_condition_ids":["a"],'
+            '"relative_weights":[1],"portfolio_rationale":"selection","confidence":"0.5"}'
+        )
+
+
 def test_agent_schema_forbids_prices_sizes_orders_and_limits() -> None:
     with pytest.raises(ValidationError, match="extra_forbidden"):
         AgentPlanOutput(
