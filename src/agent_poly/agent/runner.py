@@ -47,6 +47,7 @@ def model_contract_document(settings: Settings) -> dict[str, Any]:
         "deepagents_version": deepagents.__version__,
         "provider": settings.model_provider,
         "model_name": settings.model_name,
+        "reasoning_effort": settings.model_reasoning_effort,
         "base_url_origin": origin,
         "prompt_version": PROMPT_VERSION,
         "response_schema": AgentPlanOutput.model_json_schema(),

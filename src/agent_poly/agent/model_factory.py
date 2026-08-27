@@ -189,6 +189,7 @@ class ModelFactory:
             timeout=settings.model_timeout_seconds,
             max_retries=0,
             max_tokens=settings.model_max_output_tokens,
+            reasoning_effort=settings.model_reasoning_effort,
             use_responses_api=False,
             streaming=False,
         )

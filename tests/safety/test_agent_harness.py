@@ -12,8 +12,13 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import PrivateAttr
 
 from agent_poly.agent.harness import EXCLUDED_TOOLS, create_bounded_agent
-from agent_poly.agent.model_factory import GuardedChatOpenAI
-from agent_poly.agent.runner import AgentRunner, classify_failure
+from agent_poly.agent.model_factory import GuardedChatOpenAI, ModelFactory
+from agent_poly.agent.runner import (
+    AgentRunner,
+    classify_failure,
+    model_contract_document,
+    model_contract_sha256,
+)
 from agent_poly.application.records import AgentJob
 from agent_poly.config import Environment, Settings
 from agent_poly.domain.enums import JobStatus
@@ -217,3 +222,23 @@ def test_harness_contract_disables_all_default_capabilities() -> None:
         "task",
         "write_todos",
     }.issubset(contract.excluded_tools)
+
+
+def test_reasoning_effort_is_provider_and_contract_bound(tmp_path) -> None:
+    key_file = tmp_path / "model_api_key"
+    key_file.write_text("test-key\n", encoding="utf-8")
+    configured = Settings(
+        env=Environment.TEST,
+        model_provider="openai_compatible",
+        model_name="gpt-5.6-luna",
+        model_base_url="http://127.0.0.1:9/v1",
+        model_api_key_file=key_file,
+        model_reasoning_effort="max",
+    )
+    default_effort = configured.model_copy(update={"model_reasoning_effort": None})
+
+    model = ModelFactory.create(configured)
+
+    assert model.reasoning_effort == "max"
+    assert model_contract_document(configured)["reasoning_effort"] == "max"
+    assert model_contract_sha256(configured) != model_contract_sha256(default_effort)

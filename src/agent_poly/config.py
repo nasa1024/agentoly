@@ -4,6 +4,7 @@ import ipaddress
 import re
 from enum import StrEnum
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
@@ -65,6 +66,7 @@ class Settings(BaseSettings):
     model_name: str = ""
     model_base_url: str = ""
     model_api_key_file: Path | None = None
+    model_reasoning_effort: Literal["none", "low", "medium", "high", "xhigh", "max"] | None = None
     model_timeout_seconds: float = Field(default=45.0, ge=1.0, le=45.0)
     model_max_output_tokens: int = Field(default=1200, ge=1, le=1200)
     allow_fake_model: bool = False
