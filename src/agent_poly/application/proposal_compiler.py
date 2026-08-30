@@ -35,6 +35,7 @@ class ProposalCompiler:
             await self._repository.record_proposal_validation(
                 proposal_id=proposal.proposal_id,
                 status="EXPIRED",
+                policy_sha256=None,
                 reasons=("PROPOSAL_EXPIRED",),
                 intent=None,
             )
@@ -43,6 +44,7 @@ class ProposalCompiler:
             await self._repository.record_proposal_validation(
                 proposal_id=proposal.proposal_id,
                 status="REJECTED",
+                policy_sha256=None,
                 reasons=("PROPOSAL_MODEL_CONTRACT_MISMATCH",),
                 intent=None,
             )
@@ -54,13 +56,18 @@ class ProposalCompiler:
             await self._repository.record_proposal_validation(
                 proposal_id=proposal.proposal_id,
                 status="REJECTED",
+                policy_sha256=None if policy is None else policy.policy.sha256(),
                 reasons=(reason,),
                 intent=None,
             )
             return True
         strategies = await self._repository.list_strategy_states()
+        # The model owns NORMAL/CAUTIOUS/HOLD and ordered relative weights. The runtime's
+        # narrower HOLD/REBALANCE action is derived, never independently supplied or persisted by
+        # an operator publication command.
+        rotation_decision = proposal.decision
         selection = AgentSelection(
-            decision=proposal.decision,
+            decision=rotation_decision,
             target_condition_ids=proposal.target_condition_ids,
             portfolio_rationale=proposal.portfolio_rationale,
             confidence=proposal.confidence,
@@ -81,7 +88,7 @@ class ProposalCompiler:
             max_snapshot_age_seconds=self._settings.candidate_max_age_seconds,
         )
         intent = None
-        if result.allowed and proposal.decision is AgentDecision.REBALANCE:
+        if result.allowed and rotation_decision is AgentDecision.REBALANCE:
             intent = RotationIntentRecord(
                 intent_id=uuid4(),
                 proposal_id=proposal.proposal_id,
@@ -96,6 +103,7 @@ class ProposalCompiler:
         await self._repository.record_proposal_validation(
             proposal_id=proposal.proposal_id,
             status="ACCEPTED" if result.allowed else "REJECTED",
+            policy_sha256=policy.policy.sha256(),
             reasons=result.reasons,
             intent=intent,
         )

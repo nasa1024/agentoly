@@ -22,6 +22,10 @@
 
 §6 的 O1–O9 已由操作员要求采用本次技术评估的最优方案，并自 v0.2 起成为正式实现合同。与 O1–O9 冲突的旧代码或旧文字均以 §3 与 §6 的正式规则为准；这不代表 §2 其余裁决建议已自动获批。
 
+> **当前执行边界（2026-08-30）：** 本轮只允许代码修复和本地验证，禁止 SSH、部署、远端构建、
+> 服务重启或启动任何验证 run。本文所有部署、runbook 和完整 UTC 日条款均为未来合同；只有
+> 操作员重新明确授权，且服务器资源预算、容器限额和停止条件完成独立审阅后才可执行。
+
 ### 0.2 术语表（此前无定义，现锁定）
 
 | **术语**           | **定义**                                                                                  |
@@ -33,6 +37,8 @@
 | HOLD               | 不动作终态：任务/报价在当轮放弃，不产生任何变更，可安全重试下一轮。                       |
 | UNKNOWN            | 结果不可知状态：外部调用结果无法确认；账户级 UNKNOWN 触发全局冻结（见 R8）。              |
 | 代际（generation） | 快照/持仓证据的版本标识；消费方与最新代际不一致即视为过期，拒绝动作。                     |
+| modeled_reward_band_eligible | 本地用官方参数和公共订单簿建模出的严格奖励带资格；不是平台实际计分或奖励收入证明。 |
+| reward-eligible    | 仅指已由精确订单 ID 的官方 `/order-scoring=true`、认证订单归属及同窗奖励证据验证的资格。 |
 | 平台交易心跳       | Polymarket 交易 Heartbeat。SHADOW **无此能力**，本仓库任何地方都不存在该调用。            |
 | 运行时活性心跳     | runtime 对 `runtime_state` 行的内部 DB 活性写入，是"最终变异屏障"；与平台交易心跳无关。   |
 
@@ -40,13 +46,13 @@
 
 ### 0.3 产品一句话定义
 
-一个有界 Deep Agents worker 从冻结的公共市场快照中选出 ≤3 个目标市场；定价、资本、风险、生命周期、对账与执行全部由确定性运行时完成；执行结果是 PUSD 计价的 SHADOW 模拟成交，不触碰真实资金、真实订单或平台写接口。
+一个有界 Deep Agents worker 从冻结的公共市场快照中选出 ≤3 个目标市场、模式与相对权重；定价、资本、风险、生命周期、对账、成交后恢复与执行全部由确定性运行时完成；运行时以维持双 token 奖励流动性为首要目标，并以 PUSD 账本模拟成交和库存恢复，不触碰真实资金、真实订单或平台写接口。
 
 ## 1. 与旧产品的根本差异（重写项总述）
 
 | **维度**   | 旧 poly-provider                        | Agent-Poly                                        |
 |------------|-----------------------------------------|---------------------------------------------------|
-| 决策主体   | 人工选市场 + 规则引擎报价               | 有界 agent 仅选市场（≤3 个 condition ID），其余全确定性 |
+| 决策主体   | 人工选市场 + 规则引擎报价               | 有界 agent 仅选 condition（≤3 个）、mode 与 relative weights，其余全确定性 |
 | 执行       | 真实 post-only 订单、真实资金           | SHADOW 模拟器，PUSD 纸面账本                      |
 | 数据       | L2 认证端点 + WS                        | 仅未认证公共 REST 扫描                            |
 | 收益       | 官方奖励/Rebate 确认与估算分层          | 无官方收益概念；仅纸面 PnL，且不作盈利声明        |
@@ -75,7 +81,7 @@
 | 机会评分（FR-022）               | 重写         | 扫描打分公式（R1），无置信度/假设展示要求                         |
 | Quote Plan / 报价规则（FR-040、§10.3） | 重写   | 确定性 midpoint 报价规则（R7）                                    |
 | 预期净收益模型（§10.2）          | 删除         | SHADOW 不建模 rebate/markout/库存成本；仅 R1 打分                  |
-| min_size × 1.15 部分成交缓冲     | 删除         | SHADOW 无计分资格概念；LIVE 恢复真实做市时重写                    |
+| min_size × 1.15 奖励数量缓冲     | 重写         | 官方 `reward_min_size` 是双腿报价硬证据；两腿等 shares 且均须达到 1.15 倍门槛（R1 / R7） |
 | 计分验证 /order-scoring（FR-041）| 暂缓         | SHADOW 无平台计分                                                 |
 | 策略配置页参数（FR-030）         | 重写         | 策略无人工参数；资本与限额集中在 RotationPolicyV1（R4）           |
 
@@ -141,13 +147,13 @@
 ### R1 候选扫描与打分（现状固化）
 
 - 数据源：仅 `GET /sampling-markets`（最多 12 页，游标去重）与 `GET /book`；base URL 固定 `https://clob.polymarket.com`（测试可显式放开）。
-- 预过滤：恰好 2 个互异 token、`rewards_daily_rate` 合计 > 0、`end_date_iso` 可解析且带时区；任一不满足即丢弃。
-- 短名单：仍满足资格门禁的当前非 STOPPED 市场作为 evidence pin 优先刷新，再按 `reward_daily` 降序（condition_id 字典序打破平局）补足前 60；拉取双侧订单簿（并发 ≤8，每侧最多 100 档）。pin 仅保证当前市场取得同轮新证据，不构成排名加分。
+- 预过滤：恰好 2 个互异 token、`rewards_daily_rate` 合计 > 0、官方 `/sampling-markets` `rewards.min_size` 可解析为正数并固化为 `reward_min_size`、官方 `rewards.max_spread` 可解析、`end_date_iso` 可解析且带时区；任一不满足即丢弃。`max_spread` 上游单位固定为美分/百分比点，内部必须无条件除以 100 转为价格距离（`3 → 0.03`、`0.2 → 0.002`），归一化结果必须有限且位于 `(0, 1]`；字段缺失、别名冲突、非正或归一化后大于 1 时丢弃。禁止用默认值或推算值补齐官方奖励证据；Legacy 行即使能反推 `min_size` 或 `max_spread`，也必须保持 NULL/unavailable/HOLD，直到同轮官方扫描刷新。
+- 短名单：仍满足资格门禁的当前非 STOPPED 市场作为 evidence pin 优先刷新，再按 `reward_daily` 降序（condition_id 字典序打破平局）补足前 60；拉取双 token 订单簿（并发 ≤8，每侧最多 100 档）。每个 token 分别选择“单个档位 size ≥ 官方 `reward_min_size`”的最高 bid 与最低 ask，要求两侧都存在且 `qualified_best_bid < qualified_best_ask`，再计算 size-qualified reward midpoint = `(qualified_best_bid + qualified_best_ask) / 2`；缺任一侧或盘口交叉均 fail closed。pin 仅保证当前市场取得同轮新证据，不构成排名加分。
 - `competition` = 双侧盘口 Σ(price×size)；为 0 或拉取失败则该候选丢弃。
-- `expected_daily_pusd = reward_daily × min(1, base_capital_pusd / competition) / CALIBRATION_DIVISOR`；`base_capital_pusd` 必须来自当前有效的签名 `RotationPolicyV1`，不得使用模块级常量。
-- `CALIBRATION_DIVISOR = 2` 在 v0.2 中仅定义为候选排序使用的保守启发式折扣，不是奖励、收益或盈利预测。扫描记录必须保存 reward_daily、competition、base capital、divisor 与计算模型版本；未来只有取得真实奖励与盘口占用证据后才可重新校准。
+- `expected_daily_pusd = reward_daily × min(1, base_capital_pusd / competition) / CALIBRATION_DIVISOR`；有签名 policy 的正式扫描中，`base_capital_pusd` 必须来自当前有效的 `RotationPolicyV1`。当前无 policy 的发现探针仍使用模块级 50 PUSD 回退值，不能进入正式验证证据。
+- `CALIBRATION_DIVISOR = 2` 在 v0.2 中仅定义为候选排序使用的保守启发式折扣，不是奖励、收益或盈利预测。完整扫描 lineage **尚未实现**：当前只保存 `expected_daily_pusd` 与 competition，尚未持久化 reward_daily、实际 base capital、divisor 与计算模型版本；在补齐前不能声称经济排序可重算或进入单日验证证据。
 - 快照总数 ≤20：先纳入同轮成功刷新且仍满足门禁的当前非 STOPPED 市场，再按 `expected_daily_pusd` 排名补足其余席位；snapshot_id 含 UTC 时间戳与随机后缀，内容可哈希。无法刷新、证据陈旧或已不合格的当前市场不得作为可继续加仓候选。
-- 节奏：`MARKET_SCAN_INTERVAL_SECONDS ≥ 300`（默认 2700s）；空扫描/扫描失败 fail-closed，保留上一份快照。
+- 节奏：`MARKET_SCAN_INTERVAL_SECONDS ≥ 300`（默认 2700s）；空扫描/扫描失败 fail-closed，保留上一份快照。一次完整扫描默认最多占用 20s wall time，配置必须比 writer lease 至少少 5s；超时会取消未完成的公共请求、续租后进入有界退避，并让本 tick 继续执行只撤不挂的确定性 reconcile。
 
 ### R2 快照与代际模型（现状固化）
 
@@ -156,12 +162,16 @@
 - 报价/订单意图携带代际；与当前代际不一致 → `SNAPSHOT_GENERATION_STALE`。
 - proposal 超过 `PROPOSAL_TTL_SECONDS`（≤600s）未被编译 → intent 记 `EXPIRED`。
 
-### R3 Agent 选择契约（正式规格；当前实现有偏差）
+### R3 Agent 选择契约（现状固化）
 
-- 输出 schema 仅四字段：`decision`（HOLD/REBALANCE）、`target_condition_ids`（≤3 且互异）、`portfolio_rationale`（≤4000 字符）、`confidence`（0–1）。无价格、数量、订单、资金字段。
-- 当前代码中的模型字段 `rationale_by_condition` 与 `risk_notes` 不属于正式 schema，迁移时必须移除；候选拒绝原因、风险说明和校验理由由确定性 compiler 产生并持久化，不接受模型自报风险作为证据。
-- HOLD 不得携带 target；REBALANCE 必须携带 ≥1 个 target。
-- 候选门禁（轮换校验器）：非 closed 且 accepting_orders、非 NegRisk、非 Live 体育、midpoint ∈ [0.10, 0.90]、`expected_daily_pusd > 0` 且 `competition > 0`、`minimum_capital_pusd ≤ base_capital_pusd`、结束时间晚于"次日 UTC 00:00 + 36 小时"（证据视界）。
+- Agent 的首要目标是选择适合持续维持双 outcome token 本地 `modeled_reward_band_eligible`、`resting`、`maker` 流动性的 condition。成交量、成交次数和成交名义额不是成功指标，不得为了制造成交而选市场；验证窗口允许零成交。挂单一旦成交，原挂单即不再贡献原有流动性，成交必须作为库存/风险事件交给确定性运行时恢复，不能作为 Agent 达成目标的证明。
+- 输出 schema 仅五字段：`mode`（`NORMAL`/`CAUTIOUS`/`HOLD`）、`target_condition_ids`（≤3 且互异）、与 target 顺序严格一致且精确合计为 1 的 `relative_weights`、`portfolio_rationale`（≤4000 字符）、`confidence`（0–1）。无价格、绝对数量、订单、资金或风险上限字段。
+- Agent 的实际控制面仅限 condition、mode 与 relative weights；`portfolio_rationale` 和 `confidence` 只是不可执行的说明性元数据。价格、绝对数量、资金、下单、撤单、替换、offset/hedge、成交后恢复、风险限额、生命周期、签名和凭据全部归确定性运行时，Agent 提案不构成执行或 LIVE 授权。
+- `rationale_by_condition` 与 `risk_notes` 不属于模型 schema；候选拒绝原因、风险说明和校验理由由确定性 compiler 产生并持久化，不接受模型自报风险作为证据。数据库保留旧列仅用于兼容历史行，新提案固定写入 `{}` / `[]`。
+- `HOLD` 不得携带 target 或 weight；`NORMAL`/`CAUTIOUS` 必须携带 ≥1 个 target 及等长、正数、有穷、≤1 的有序权重。
+- 内部轮换动作不由模型或 CLI 单独提供：`HOLD` 派生 `HOLD`，`NORMAL`/`CAUTIOUS` 派生 `REBALANCE`。显式 Provider publisher 只接受 `proposal_id`，并且只能从已 `ACCEPTED` 的持久化提案生成请求。
+- 当前 SHADOW `ProposalCompiler` 只消费派生后的 `HOLD`/`REBALANCE` 选择动作，资金仍由签名 `RotationPolicyV1` 决定；`mode` 与 `relative_weights` 仅由显式 Provider publication 路径消费。P6 Agent-SHADOW 对比因此不是 Provider 权重链路已完成的证明。
+- 候选门禁（轮换校验器）：非 closed 且 accepting_orders、非 NegRisk、非 Live 体育、size-qualified midpoint ∈ [0.10, 0.90]、`expected_daily_pusd > 0` 且 `competition > 0`、官方 `reward_min_size` 与归一化 `reward_max_spread` 已知且有效、`reward_min_size × 1.15 × (yes_midpoint + no_midpoint) ≤ base_capital_pusd`、`minimum_capital_pusd ≤ base_capital_pusd`、结束时间晚于"次日 UTC 00:00 + 36 小时"（证据视界）。
 - 调整幅度：新增 + 移除数量 ≤ `max_adjustments_per_job`；目标数 ≤ `max_active_markets`。
 - 改进门槛（同时有增有删时逐对比较）：新候选 `expected_daily_pusd` 相对被移除者绝对提升 ≥ 2 PUSD 且相对提升 ≥ 25%。
 - 再入场冷却：某 condition 停止后 `reentry_cooldown_hours`（≥24h）内不得重新加入。
@@ -204,6 +214,19 @@ max_event_group_exposure_pusd <= max_total_exposure_pusd
 max_agent_exposure_pusd <= max_total_exposure_pusd
 ```
 
+资本容量证据边界：
+
+- `/Volumes/ORICO/workspace/poly-provider/analysis/2026-08-28-trial-capital-analysis.ipynb` 的固定
+  500 市场聚合分层显示，旧 balanced low-confidence 路径下 35 USDC 覆盖 0/500；真实双腿现金
+  口径下 35/115/300/500 USDC 分别覆盖 333/463/499/499 个市场。Notebook 把 300/500 USDC
+  分别作为最低实用/收益优先的操作场景，并用约 65% scoring quotes、35%
+  recovery/hedge/merge/replacement 做情景比较。
+- 该结论支持“资金过小会压缩市场覆盖、恢复缓冲和可实现收益”，但聚合分层不能证明 300 是严格
+  最低值、500 必然更赚钱或 65/35 是唯一最优配置。Notebook 的源码默认值断言也已与当前外部
+  Provider HEAD 漂移；正式采用前必须保存逐市场输入并绑定当前 commit/config 重跑。该分析不是
+  收益保证，也不自动修改 PUSD policy、风险上限或 LIVE 授权；正式配置仍必须通过签名 policy
+  独立审阅和签发。
+
 日内损益窗口固定为 UTC `00:00:00–24:00:00`。缺少完整开闭边界、外部流、成交、持仓估值或结算证据时，PnL 必须保持 UNKNOWN，不得以 0 代替。
 
 生命周期规则：
@@ -241,39 +264,50 @@ BUY 追加：6. `STRATEGY_NOT_RUNNING`；7. `HEARTBEAT_NOT_ARMED`（运行时活
 
 SELL 追加：6. `STRATEGY_CANNOT_SELL`（仅 RUNNING/CLOSE_ONLY 可卖）；7. `POSITION_EVIDENCE_REQUIRED`；8. `POSITION_EVIDENCE_MISMATCH`；9. `POSITION_GENERATION_STALE`；10. `SELL_EXCEEDS_POSITION`。
 
-### R7 SHADOW 报价与成交规则（现状固化 + 方案1优化生效）
+### R7 SHADOW 奖励流动性报价、成交与恢复规则（现状固化 + 方案1优化生效）
 
-报价决策（`QuoteDecisionEngine`，模型不参与，采用方案1：动态价差 + 库存控制 + Complete Set 锁利）：
+报价决策（`QuoteDecisionEngine`，模型不参与，采用方案1：等 shares 奖励数量 + 动态价差 + 库存控制 + Complete Set 锁利）：
 
 - 代际过期 → HOLD；PAUSED → CANCEL；账户冻结（Kill Switch 或 UNKNOWN）→ CANCEL。
 - `MarketCandidate` 必须按 `token_ids` 相同顺序保存两个 `token_midpoints`，不得再用单一 midpoint 代表整个二元市场。
 - 动态价差（Spread）与库存倾斜（Inventory Skew）定价：
-  - 基础半价差 `default_half_spread`（默认 0.01）；最小变动单位 `tick_size`（0.01）；风控留存 `complete_set_margin`（0.02）。
+  - 基础半价差 `default_half_spread`（默认 0.01）；`tick_size` 必须来自每个 token 当前 `/book`，不得固定猜测；风控留存 `complete_set_margin`（0.02）。
   - 持仓偏置 `skew`：按已有持仓数量 q 阶梯计算 `skew = floor(min(max_skew, q * gamma) / tick_size) * tick_size`。
-  - BUY 挂单价：`P_buy = max(0.01, min(0.99, Mid - half_spread - skew))`。
-  - CLOSE_ONLY SELL 挂单价：`P_sell = max(0.01, min(0.99, Mid + half_spread - skew))`（多头积压时主动降低卖价以促成平仓）。
+  - BUY 从严格奖励带内的 tick 网格点选择，并同时要求 `P_buy < current_best_ask`；两腿没有共同满足 Complete Set 的价格时整对 HOLD。RUNNING 一旦有正持仓即进入 recovery，不再通过 BUY inventory skew 累积仓位。
+  - CLOSE_ONLY/recovery SELL 按 `Mid + half_spread - skew` 形成偏好价，再向合法 tick 取整并强制 `P_sell > current_best_bid`；没有 maker 网格点时 HOLD，不得用可成交价冒充 maker。
   - 配对完整集（Complete Set）预算硬约束：对二元市场两端 BUY 挂单价强制要求 `P_Yes + P_No <= 1.00 - complete_set_margin`，单笔双边买入成本上限锁定在 0.98 以内。
-- RUNNING 对两个 outcome token 分别维护一个 BUY slot；每个 slot 的预算与数量为：
+- 每条 BUY 在 Complete Set 约束后的最终价格还必须满足
+  `abs(P_buy - current_token_reward_midpoint) < reward_max_spread`；等于边界时建模得分为 0，
+  不得标记为 `modeled_reward_band_eligible`。缺少当前 size-qualified midpoint、官方 max-spread
+  证据或任一腿严格带内价格时，整对 HOLD。
+- RUNNING 对两个 outcome token 分别维护一个 BUY slot。两腿必须使用同一个 shares 数量，资本按两腿价格之和一次性证明：
 
   ```text
-  slot_budget_pusd = base_capital_pusd / 2
-  target_quantity[token] = floor(slot_budget_pusd / token_midpoint[token])
-  max_loss_pusd[token] = target_quantity[token] * price[token]
+  allocation_pusd = min(base_capital_pusd, strategy.allocated_capital_pusd)
+  paired_price = yes_midpoint + no_midpoint
+  shares = floor(allocation_pusd / paired_price)
+  paired_cash_pusd = shares * (yes_midpoint + no_midpoint)
+  target_quantity[YES] = target_quantity[NO] = shares
   ```
 
-- 两个 BUY slot 的最大亏损合计不得超过该策略的 `base_capital_pusd`。数量 < 1 或低于公开市场 `min_size` 时该 slot HOLD，不得为凑单扩大预算。
+- `reward_min_size` 必须来自官方公共市场载荷且为正数；`shares` 必须 ≥ `1.15 × reward_min_size`，并且 `paired_cash_pusd ≤ allocation_pusd`。缺少官方最小数量证据、价格非正、资金不足或任一腿不能组成等 shares 双腿时，整对 HOLD；已有不合格、单腿或不等剩余数量的 BUY 必须 cancel-first，不得降级为单边/sub-minimum 挂单，也不得为凑单扩大预算。
+- 两个 BUY slot 的实际最大亏损合计不得超过 `paired_cash_pusd` 和该策略 allocation；两腿 quote price 仍须满足 `P_Yes + P_No <= 1.00 - complete_set_margin`。只有两腿都成功进入开放状态且严格位于各自当前建模奖励带内，才算一组本地 modeled 奖励流动性报价；任一腿提交失败必须撤销另一腿。
+- 每个 reconciliation tick 都必须用当前 candidate 重新核对已有 BUY 对的剩余数量和价格。任一腿因 midpoint 漂移、`max_spread` 收窄或证据更新而不再严格带内时，必须成对 cancel-first；不得因 QuoteEngine 对新价返回 HOLD 而让旧 BUY 继续停留。
 - CLOSE_ONLY 不再产生 BUY：无仓 → CANCEL；有仓 → 仅对有持仓证据的 token 产生 SELL，价格使用带价差与持仓倾斜的确定性 sell_price，数量 = 该 token 的完整证据持仓量。
 - RUNNING 且输入新鲜：slot 无开放单 → PLACE，有开放单且参数变化 → AMEND（Cancel-First 模式）；价格与数量均由上述确定性规则产生。
 - 撤单未确认 → 同槽位禁止 PLACE/AMEND（`CANCEL_UNCONFIRMED` → HOLD）。
 - 只有 `CANCELLED/REJECTED/FILLED` 终态允许替换。
+- 任一 BUY 出现部分或全部成交并形成正持仓后，该双腿奖励报价立即视为失效：先撤销两 token 上全部剩余 BUY，未确认撤单时继续 HOLD，不得立即补回新的 BUY 对。
+- 剩余 BUY 确认撤销后，RUNNING 只允许对每个正持仓 token 生成有当代持仓证据、数量不超过该持仓的 maker SELL，作为确定性 offset/inventory recovery；禁止裸卖，也禁止在恢复期间通过新 BUY 累积第二轮库存。
+- 只有两个 token 的持仓都归零后，才可撤销残留 recovery SELL，并在后续 reconciliation tick 重新建立全新的等 shares 双腿 BUY。成交是需记录 recovery latency 与未配对库存时长的风险事件；一个验证窗口内零成交本身不构成失败。
 
 SHADOW 成交（`ShadowExecutionPort`）：
 
 - 本地 `ShadowExecutionPort.submit/cancel` 是允许的纸面账本操作：submit 恒接受并置 LIVE；cancel 在订单存在且非 FILLED 时确认。它们不是平台写调用。
-- Runtime 对活跃 token 独立执行公共 `GET /book` 轮询，默认 `book_poll_interval_seconds = 5`；book 样本年龄 > `shadow_book_max_age_seconds = 10` 时不得触发成交。
+- Runtime 对活跃 token 独立执行公共 `GET /book` 轮询，默认 `book_poll_interval_seconds = 5`；同 tick 对 token 去重后以默认并发 4、整批 8s wall-time 上限请求，公共 I/O 前后都必须通过 fresh writer-lease barrier。到期刷新会先撤销旧 cache 的本 tick 成交资格，失败/timeout 不得回退消费旧 book；样本年龄 > `shadow_book_max_age_seconds = 10` 时也不得触发成交。
 - BUY 使用最新 best ask，SELL 使用最新 best bid；只有订单 `created_at` 之后的新 book generation 才能触发成交，同一 generation 的同一档流动性只能消费一次，禁止重复成交。
 - 穿越判定：BUY observed ask <= 限价；SELL observed bid >= 限价。`available_quantity` 为所有穿越限价档位的可用数量之和；成交按**订单限价**记账，数量 = min(剩余, available_quantity)，支持 LIVE→PARTIAL→FILLED。
-- 每次成交保存 book generation、book observed_at、best bid/ask、queue-ahead、成交档位和模拟模型版本；10s/60s/300s markout 缺失时标记 unavailable，不得填 0。
+- 当前成交账本只保存 fill ID/order/数量/限价/时间，以及消费 book generation 时的聚合 best bid/ask 与数量；queue-ahead、逐成交档位、模拟模型版本和 10s/60s/300s markout **尚未实现**。这些字段补齐并可审计前，R7 的 queue-aware/markout 合同与单日验证保持阻塞；不得用缺失字段或 0 值冒充证据。
 - 模拟器无认证客户端。Tripwire 只禁止 `platform_submit`、`platform_cancel`、`platform_heartbeat`、`place_order` 等平台能力；不得禁止本地 `ShadowExecutionPort.submit/cancel`，避免与 SHADOW 自身接口冲突。
 
 ### R8 UNKNOWN 语义与冻结范围（现状固化 + 正式裁决，待编码）
@@ -328,8 +362,8 @@ SHADOW 成交（`ShadowExecutionPort`）：
 
 - `QuoteDecisionEngine`、`OrderManager`、`ShadowExecutionPort`、queue-aware book feed、position/reservation/accounting projector 与 UNKNOWN 恢复全部属于当前 SHADOW 迁移里程碑；未接入 `RuntimeService.tick()` 前不得宣布 SHADOW MVP 完成。
 - 实施顺序：Policy 单一真相源 → PostgreSQL 执行端口 → 双 token quote/slot reconciliation → OrderManager → 新鲜 book/queue-aware fill → position/accounting → UNKNOWN 恢复 → 前端诚实状态 → Compose/远端隔离验收。
-- 每个 Agent 选择必须与相同快照、相同 quote policy、相同风险参数下的纯规则 Top-N baseline 对照。Agent 只有在成本后 PnL、最大回撤或资本效率获得稳定、可归因改善时才保留；模型 confidence、扫描排名与 expected reward 均不能作为 uplift 证明。
-- Agent 只在已经通过确定性净 edge、流动性、事件风险与数据质量门禁的候选中做组合选择，不得替代经济性模型。
+- 每个 Agent 选择必须与相同快照、相同 quote policy、相同风险参数下的纯规则 Top-N baseline 对照。首要比较双 token 同时 `modeled_reward_band_eligible` 覆盖、建模合资格 notional-seconds、成交后 recovery latency 与资本效率；fills、交易 PnL、最大回撤和模型成本必须独立报告。Agent 只有在奖励流动性或资本效率获得稳定、可归因改善且不恶化恢复/风险时才保留；模型 confidence、扫描排名、expected reward、成交数或正交易 PnL 均不能作为 uplift 证明。
+- Agent 只在已经通过确定性奖励数量、流动性、事件风险、资本与数据质量门禁的候选中做组合选择，不得替代经济性模型，也不得控制价格、数量或成交后恢复。
 
 ## 4. 成功指标（SHADOW，正式裁决）
 
@@ -342,10 +376,12 @@ SHADOW 成交（`ShadowExecutionPort`）：
 | SHADOW 隔离            | tripwire 测试通过；无任何平台写调用        |
 | 订单 UNKNOWN           | 恒为 0；出现即缺陷，未完成证据对账不得解除 |
 | 读接口诚实性           | 无写入方或证据不完整时返回 unavailable，前端无伪造数据 |
+| 奖励流动性覆盖         | 每个完整 UTC 日按 token 记录 `modeled_reward_band_eligible_quote_seconds`、双 token 同时建模合资格秒数与 `modeled_reward_band_eligible_notional_seconds`；官方 scoring/归属/奖励证据另列且不得与建模指标合并；成交数不参与通过判定 |
+| 成交后恢复             | 每次成交均可审计旧 BUY 失效、成对撤单、position-backed maker SELL、recovery latency 与未配对库存时长；零成交时记为无恢复事件而非失败 |
 | 成交真实性             | 仅新鲜 book generation 可成交；queue-ahead、可用量和 markout 可审计 |
 | 会计完整性             | 每个完整 UTC 日具备开闭边界、成交、持仓、公允价值、外部流、结算与 evidence hash |
-| Agent 增益             | 与同快照纯规则 baseline 对照；报告成本后 PnL、最大回撤、资本效率和模型成本，不以 confidence 代替结果 |
-| 盈利声明               | 仅在有效成交额、完整账本与连续完整 UTC 窗口成立后给出有限历史结论；永不保证未来盈利 |
+| Agent 增益             | 与同快照纯规则 baseline 对照；首报奖励流动性覆盖、恢复与资本效率，fills、交易 PnL、回撤和模型成本独立列示，不以 confidence 代替结果 |
+| 盈利声明               | AC-SH-019 的单日结果仅验证奖励流动性，不构成盈利结论或 LIVE 授权；任何其他历史盈利判断仍须独立、完整证据，且永不保证未来盈利 |
 
 ## 5. SHADOW 验收标准（正式裁决）
 
@@ -362,20 +398,20 @@ SHADOW 成交（`ShadowExecutionPort`）：
 | AC-SH-009  | 无人工下单     | OpenAPI 表面断言不存在任何人工下单端点 |
 | AC-SH-010  | LIVE tripwire  | SHADOW 组成中调用 `platform_submit/platform_cancel/platform_heartbeat/place_order` 等平台能力触发 AssertionError；本地 shadow submit/cancel 正常可用 |
 | AC-SH-011  | 前端           | 8 页全部渲染或诚实不可用态；变更操作经 BFF 且带 Idempotency-Key |
-| AC-SH-012  | 部署隔离       | 按 runbook 执行，生产容器 ID/重启计数/健康/资源在部署前后零变化 |
+| AC-SH-012  | 未来部署隔离（当前不执行） | 仅在操作员重新授权并完成资源预算审阅后按 runbook 执行，生产容器 ID/重启计数/健康/资源在部署前后零变化 |
 | AC-SH-013  | 读接口诚实性   | 无写入方的读接口（orders/positions/accounting 等）返回 unavailable 而非空表伪装 |
 | AC-SH-014  | 配置泄露       | `/settings/public` 不含任何秘密材料，并返回已安装 policy 的实际非秘密参数 |
 | AC-SH-015  | Policy 热更新  | Given 新旧 policy 至少重叠 1h，When 原子替换签名 JSON，Then runtime 验证并安装；无效文件保留旧 policy 且告警 |
 | AC-SH-016  | 原子会计       | Given submit/cancel/fill，When runtime 提交状态，Then managed order、预留、持仓、会计与 outbox 同事务提交；fence 丢失时零变更 |
 | AC-SH-017  | UNKNOWN 恢复   | Given 账户 UNKNOWN，When 调用 reconcile 端点，Then 仅在 shadow 账本、预留、持仓、会计与 generation 全部一致且 UNKNOWN=0 时 CAS 清除；不存在强制覆盖路径 |
-| AC-SH-018  | Agent baseline | Given 同一候选快照，When 分别运行 Agent 与规则 Top-N，Then 两者使用相同 quote/risk/fill 模型并分别记录成本后 PnL、回撤、资本效率和模型成本 |
-| AC-SH-019  | 盈利证据窗口   | Given 至少两个相邻完整 UTC 日，Then 必须具有有效成交额、成本后 PnL、完整会计边界、零历史 gate denial、零 UNKNOWN 与零证据 taint 才可用于有限历史盈利结论 |
+| AC-SH-018  | Agent baseline | Given 同一候选快照，When 分别运行 Agent 与规则 Top-N，Then 两者使用相同 quote/risk/fill/recovery 模型并分别记录双 token `modeled_reward_band_eligible` 覆盖、建模合资格 notional-seconds、recovery latency、资本效率，以及独立的 fills、成本后 PnL、回撤和模型成本 |
+| AC-SH-019  | 单日奖励流动性窗口 | Given 修复版本、配置与证据 lineage 已冻结、旧 run 不复用、操作员重新明确授权部署且服务器资源预算/容器限额已独立审阅，When 启动一个全新 run 并只覆盖一个完整 UTC 日，Then 必须按 token 分开记录 `modeled_reward_band_eligible_quote_seconds`、双 token 同时建模合资格秒数、`modeled_reward_band_eligible_notional_seconds`，以及精确订单 ID 的官方 scoring、认证订单归属和同窗 rewards 证据；还必须记录完整会计边界及所有成交对应的成对撤 BUY、position-backed maker SELL、recovery latency 与未配对库存时长。零 UNKNOWN、零证据 taint，且允许零成交。通过只证明该日奖励流动性合同与证据完整，不构成盈利结论、未来收益保证或 LIVE 授权，也不得自动延长为 2 天或 7 天。当前修复任务禁止部署或启动该窗口 |
 
 ## 6. O1–O9 正式裁决记录（已生效）
 
 | **ID** | **问题** | **正式裁决** | **落点** |
 |--------|----------|--------------|----------|
-| O1 | 方案1做市定价与配对锁利 | 双 token 各分配 `base_capital_pusd / 2`；`floor(slot_budget / midpoint)`；采用动态 Spread、持仓偏置 Skew，以及 $P_{Yes}+P_{No} \le 0.98$ Complete Set 预算硬约束 | R7 |
+| O1 | 方案1奖励流动性定价、配对现金与恢复 | 双 token 使用相同 `shares = floor(allocation / (yes_midpoint + no_midpoint))`，且 `shares >= 1.15 × reward_min_size`、`paired_cash = shares × (yes_midpoint + no_midpoint) <= allocation`；缺官方最小数量证据或资金不足时整对 HOLD。继续采用动态 Spread、持仓偏置 Skew 与 $P_{Yes}+P_{No} \le 0.98$ Complete Set 约束；任一 BUY 成交后成对撤余单，以 position-backed maker SELL 恢复，双 token flat 后才重建 BUY 对 | R1 / R7 |
 | O2 | observed_price 来源与新鲜度 | Runtime 公共 `/book` 默认 5s 轮询、10s 过期；BUY=best ask、SELL=best bid；仅订单后的新 generation 可成交且单次消费 | R7 |
 | O3 | SHADOW `geo_allowed` | `AGENT_POLY_SHADOW_GEO_ALLOWED` 默认 false，runtime 必须显式 true；未来 LIVE 禁止复用，须接真实 geoblock | R6 |
 | O4 | UNKNOWN 恢复 | 新增证据驱动的 `/api/v2/risk/unknown/reconcile`；Kill Switch、CAS、确认短语和完整对账缺一不可；禁止 force/人工覆盖 | R8 |
@@ -390,7 +426,7 @@ SHADOW 成交（`ShadowExecutionPort`）：
 ### 7.1 已锁定判断
 
 - Agent-Poly 的风险架构优于旧系统，但当前仍以设计与组件测试证据为主，尚未证明 PostgreSQL、Compose 或长期运行中的风控有效性。
-- Agent-Poly 当前没有可比较的成交、有效成交额、资本利用率或成本后 PnL，不得宣称比旧系统更赚钱。
+- Agent-Poly 当前没有可比较的双 token `modeled_reward_band_eligible` 持续覆盖、建模合资格 notional-seconds、官方 reward-eligible 交叉证据、成交后恢复、资本利用率或成本后 PnL，不得宣称奖励流动性闭环已经获证，也不得宣称比旧系统更赚钱。
 - 公共 reward/competition 启发式只适合候选发现，不能替代官方奖励份额、order scoring、rebate、queue position、markout、费用、库存和结算证据。
 - 迁移继续保持 SHADOW-only。旧系统的经济性与 queue-aware 能力只能通过隔离的离线数据集或只读研究流水线提供评估证据，不得把旧账户凭据、L2 client、数据库或运行时代码挂入 Agent-Poly；任何真实平台写能力仍属于未来独立 LIVE 评审。
 
@@ -400,15 +436,16 @@ SHADOW 成交（`ShadowExecutionPort`）：
 |------------|------------|--------------|
 | P0 | 执行与会计原子闭环 | R12 六张表同事务、writer fence、PostgreSQL 集成测试全部通过 |
 | P0 | Queue-aware 新鲜盘口模拟 | R7 的 5s/10s/generation/queue/markout 合同全部可审计 |
-| P0 | Agent 与规则 baseline 对照 | 同快照、同 quote/risk/fill；分别产出成本后 PnL、最大回撤、资本效率和模型成本 |
+| P0 | Agent 与规则 baseline 对照 | 同快照、同 quote/risk/fill/recovery；首报双 token 建模奖励覆盖、建模合资格 notional-seconds、恢复与资本效率，官方 scoring 证据及 fills、PnL、回撤和模型成本独立列示 |
 | P1 | 权威经济性研究输入 | 通过隔离离线数据集/只读研究流水线提供奖励、scoring、rebate、成本与 markout；带时间戳/来源 hash，估算不进入确认收益，Agent-Poly 不挂载旧凭据或数据库 |
 | P1 | 定价与库存控制 | 确定性 quote policy 纳入 spread、波动、事件时距、库存和 adverse selection，并通过回放/SHADOW |
 | P1 | Policy 真相源与过期退出 | 移除全部资本/限额硬编码；policy 过期时 cancel/CLOSE_ONLY SELL 仍可执行 |
 | P1 | UNKNOWN 证据恢复 | AC-SH-017 通过且不存在强制清除路径 |
-| P2 | 完整 SHADOW 资格窗口 | AC-SH-019 通过；零 taint、零 UNKNOWN、零历史 gate denial |
+| P2 | 单日奖励流动性资格窗口（当前禁止启动） | 本轮只做代码修复；未来须经操作员重新授权并先验证服务器资源预算/容器限额，才可启动全新 run 且只跑一个完整 UTC 日。AC-SH-019 通过须分开具备完整双 token modeled 覆盖/建模合资格 notional-seconds 与官方 scoring/订单归属/rewards 证据、可审计成交后恢复、零 taint、零 UNKNOWN并允许零成交；不复用旧两天 run、不自动延长、不作盈利或 LIVE 结论 |
 
 ### 7.3 明确禁止的结论
 
-- `LIVE`、`RUNNING`、`PLACE`、模型 confidence、扫描排名、expected reward、零成交 PnL 或当前 gate allowed 均不能证明正在赚钱或已有活跃报价。
+- `LIVE`、`RUNNING`、`PLACE`、模型 confidence、扫描排名、expected reward、成交数、正交易 PnL、零成交 PnL 或当前 gate allowed 均不能证明正在赚钱，也不能证明双 token 正在持续提供 reward-eligible resting maker 流动性；必须把同窗 modeled quote-seconds/notional-seconds 与精确订单 ID 的官方 scoring、认证订单归属和 rewards 证据分开记录并交叉核对。
+- 零成交在奖励流动性验证中可以通过，且本身不是失败；反之，任何成交或正交易 PnL 都不能弥补成交后原挂单失效、双腿覆盖中断或恢复证据缺失。
 - 缺失、PARTIAL、UNKNOWN 或 unavailable 证据不得按 0 填充，也不得被完整性 hash 单独覆盖。
-- SHADOW 历史盈利（即使有效）只能支持有限的过去窗口结论，不能保证未来盈利，更不能自动授权 LIVE。
+- AC-SH-019 的一个完整 UTC 日通过只支持该日奖励流动性与证据完整性结论，不是历史盈利结论。SHADOW 的其他历史盈利证据即使独立有效，也只能支持有限的过去窗口结论，不能保证未来盈利，更不能自动授权 LIVE。

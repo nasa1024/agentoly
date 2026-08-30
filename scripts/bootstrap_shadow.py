@@ -41,6 +41,11 @@ def main() -> None:
     parser.add_argument("--model-provider", default="fake")
     parser.add_argument("--model-name", default="fake-contract-v1")
     parser.add_argument("--model-base-url", default="fake://local")
+    parser.add_argument(
+        "--model-reasoning-effort",
+        choices=("none", "low", "medium", "high", "xhigh", "max"),
+        default=None,
+    )
     parser.add_argument("--policy-valid-hours", type=int, default=24)
     args = parser.parse_args()
     if not 1 <= args.policy_valid_hours <= 24 * 7:
@@ -88,6 +93,7 @@ def main() -> None:
         model_provider=args.model_provider,
         model_name=args.model_name,
         model_base_url=args.model_base_url,
+        model_reasoning_effort=args.model_reasoning_effort,
         model_api_key_file=(None if fake_model else Path("/run/secrets/model_api_key")),
         model_contract_hash="pending",
         build_sha=args.build_sha,
@@ -117,6 +123,7 @@ def main() -> None:
             f"AGENT_POLY_MODEL_PROVIDER={args.model_provider}",
             f"AGENT_POLY_MODEL_NAME={args.model_name}",
             f"AGENT_POLY_MODEL_BASE_URL={args.model_base_url}",
+            f"AGENT_POLY_MODEL_REASONING_EFFORT={args.model_reasoning_effort or ''}",
             f"AGENT_POLY_ALLOW_FAKE_MODEL={'true' if fake_model else 'false'}",
             "",
         ]

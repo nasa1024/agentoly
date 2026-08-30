@@ -70,6 +70,75 @@ def test_target_must_be_in_frozen_top20(fixed_now: datetime) -> None:
     assert "TARGET_NOT_IN_SNAPSHOT:missing" in result.reasons
 
 
+def test_target_without_official_reward_min_size_fails_closed(fixed_now: datetime) -> None:
+    candidate = make_candidate(fixed_now, condition_id="missing-min-size").model_copy(
+        update={"reward_min_size": None}
+    )
+
+    result = validate(
+        fixed_now,
+        targets=(candidate.condition_id,),
+        expected=(candidate,),
+    )
+
+    assert not result.allowed
+    assert "REWARD_MIN_SIZE_UNAVAILABLE:missing-min-size" in result.reasons
+
+
+def test_target_without_official_reward_max_spread_fails_closed(fixed_now: datetime) -> None:
+    candidate = make_candidate(
+        fixed_now,
+        condition_id="missing-max-spread",
+        reward_max_spread=None,
+    )
+
+    result = validate(
+        fixed_now,
+        targets=(candidate.condition_id,),
+        expected=(candidate,),
+    )
+
+    assert not result.allowed
+    assert "REWARD_MAX_SPREAD_UNAVAILABLE:missing-max-spread" in result.reasons
+
+
+def test_target_with_invalid_normalized_reward_max_spread_fails_closed(
+    fixed_now: datetime,
+) -> None:
+    candidate = make_candidate(fixed_now, condition_id="invalid-max-spread").model_copy(
+        update={"reward_max_spread": Decimal("1.01")}
+    )
+
+    result = validate(
+        fixed_now,
+        targets=(candidate.condition_id,),
+        expected=(candidate,),
+    )
+
+    assert not result.allowed
+    assert "REWARD_MAX_SPREAD_INVALID:invalid-max-spread" in result.reasons
+
+
+def test_rotation_requires_both_token_reward_midpoints_inside_policy_envelope(
+    fixed_now: datetime,
+) -> None:
+    candidate = make_candidate(fixed_now, condition_id="second-token-outside").model_copy(
+        update={
+            "token_midpoints": (Decimal("0.50"), Decimal("0.95")),
+            "minimum_capital_pusd": Decimal("29"),
+        }
+    )
+
+    result = validate(
+        fixed_now,
+        targets=(candidate.condition_id,),
+        expected=(candidate,),
+    )
+
+    assert not result.allowed
+    assert "MIDPOINT_OUTSIDE_ENVELOPE:second-token-outside" in result.reasons
+
+
 def test_rotation_requires_both_absolute_and_relative_improvement(fixed_now: datetime) -> None:
     current = StrategyState(
         strategy_id="old",

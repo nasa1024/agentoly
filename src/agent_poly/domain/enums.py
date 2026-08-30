@@ -11,6 +11,18 @@ class AgentDecision(StrEnum):
     REBALANCE = "REBALANCE"
 
 
+class AgentMode(StrEnum):
+    """Model-owned Provider allocation mode.
+
+    ``AgentDecision`` remains the deterministic internal rotation action. NORMAL and CAUTIOUS
+    both derive REBALANCE; HOLD derives HOLD.
+    """
+
+    NORMAL = "NORMAL"
+    CAUTIOUS = "CAUTIOUS"
+    HOLD = "HOLD"
+
+
 class Lifecycle(StrEnum):
     DRAFT = "DRAFT"
     RUNNING = "RUNNING"

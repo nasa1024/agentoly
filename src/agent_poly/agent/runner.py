@@ -14,7 +14,12 @@ from langchain_core.messages import HumanMessage
 
 from agent_poly.agent.harness import assert_harness_contract, create_bounded_agent
 from agent_poly.agent.model_factory import GuardedChatOpenAI
-from agent_poly.agent.prompts import PROMPT_VERSION, build_selection_prompt
+from agent_poly.agent.prompts import (
+    PROMPT_VERSION,
+    build_selection_prompt,
+    selection_objective_document,
+    system_prompt_sha256,
+)
 from agent_poly.agent.schemas import AgentPlanOutput
 from agent_poly.application.records import AgentJob, AgentProposalRecord
 from agent_poly.config import Environment, Settings
@@ -47,8 +52,11 @@ def model_contract_document(settings: Settings) -> dict[str, Any]:
         "deepagents_version": deepagents.__version__,
         "provider": settings.model_provider,
         "model_name": settings.model_name,
+        "reasoning_effort": settings.model_reasoning_effort,
         "base_url_origin": origin,
         "prompt_version": PROMPT_VERSION,
+        "system_prompt_sha256": system_prompt_sha256(),
+        "selection_objective": selection_objective_document(),
         "response_schema": AgentPlanOutput.model_json_schema(),
         "limits": {
             "actual_provider_calls": 2,
@@ -108,12 +116,11 @@ class AgentRunner:
             proposal = AgentProposalRecord(
                 proposal_id=uuid4(),
                 job_id=job.job_id,
-                decision=output.decision,
+                mode=output.mode,
                 target_condition_ids=tuple(output.target_condition_ids),
-                rationale_by_condition=output.rationale_by_condition,
+                relative_weights=tuple(output.relative_weights),
                 portfolio_rationale=output.portfolio_rationale,
                 confidence=output.confidence,
-                risk_notes=tuple(output.risk_notes),
                 snapshot_sha256=job.snapshot_sha256,
                 model_contract_sha256=model_contract_sha256(self._settings),
                 provider=self._settings.model_provider,

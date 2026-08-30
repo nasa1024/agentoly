@@ -22,6 +22,10 @@ from agent_poly.runtime.execution import ShadowExecutionService
 LOGGER = logging.getLogger("agent_poly.runtime")
 
 
+class _ScanRetryBackoff(RuntimeError):
+    """Expected fail-closed throttle after a due public scan failed."""
+
+
 class MarketScanner(Protocol):
     async def scan(
         self,
@@ -48,7 +52,11 @@ class RuntimeService:
         self._public_key = public_key
         self._holder_id = holder_id or f"runtime:{os.getpid()}"
         self._fence_token: int | None = None
-        self._last_scan: datetime | None = None
+        # Successful scans retain the normal cadence independently from failed attempts. A failed
+        # due scan stays unhealthy while retries are throttled by the bounded failure counter.
+        self._last_scan_success: datetime | None = None
+        self._last_scan_attempt: datetime | None = None
+        self._scan_failure_count = 0
         self._last_job: datetime | None = None
         self._compiler = ProposalCompiler(
             repository=repository,
@@ -79,8 +87,85 @@ class RuntimeService:
         if fence is None:
             raise RuntimeError("RUNTIME_WRITER_LEASE_UNAVAILABLE")
         self._fence_token = fence
+        latest_snapshot = await self._repository.get_latest_snapshot()
+        if (
+            latest_snapshot is not None
+            and latest_snapshot.generated_at <= now
+            and (
+                self._last_scan_success is None
+                or latest_snapshot.generated_at > self._last_scan_success
+            )
+        ):
+            # Preserve the successful full-scan cadence across ordinary process restarts. The
+            # immutable payload, rather than the mutable markets projection, is the authority.
+            self._last_scan_success = latest_snapshot.generated_at
+        runtime = await self._repository.read_runtime_state()
+        previous_error = str(runtime.get("last_error") or "")
+        if "PUBLIC_SCAN" in previous_error:
+            # Failure counters are process-local, but a restart must not bypass even the first
+            # bounded retry delay and immediately recreate the same upstream request storm.
+            self._last_scan_attempt = now
+            self._scan_failure_count = max(1, self._scan_failure_count)
 
     async def tick(self, *, now: datetime) -> None:
+        if self._fence_token is None:
+            raise RuntimeError("RUNTIME_WRITER_NOT_ACQUIRED")
+        await self._renew_writer_or_raise(now=now)
+        errors: list[str] = []
+        try:
+            await self._scan_if_due(now)
+            await self._queue_job_if_due(now)
+            await self._compiler.compile_once(now=now)
+            intent = await self._repository.latest_pending_intent()
+            policy = await self._repository.active_policy(now=now)
+            if intent is not None and policy is not None:
+                # The control-plane steps above are short database operations, but applying a
+                # lifecycle mutation still gets a fresh lease barrier of its own.
+                await self._renew_writer_or_raise(now=now)
+                await self._repository.apply_rotation_intent(
+                    intent_id=intent.intent_id,
+                    base_capital_pusd=policy.policy.base_capital_pusd,
+                    now=now,
+                )
+        except _ScanRetryBackoff as exc:
+            errors.append(f"{type(exc).__name__}:{str(exc)[:430]}:CONTROL_PLANE")
+            LOGGER.debug("public scan retry remains in bounded backoff")
+        except Exception as exc:
+            if str(exc) == "RUNTIME_WRITER_FENCE_LOST":
+                raise
+            errors.append(f"{type(exc).__name__}:{str(exc)[:430]}:CONTROL_PLANE")
+            LOGGER.exception(
+                "runtime control-plane step failed; continuing deterministic reconcile"
+            )
+
+        # Scanner/Agent/compiler failures must never prevent the deterministic order boundary from
+        # cancelling stale or unsafe liquidity. Resolve the active signed policy independently and
+        # pass this tick's control-plane health into reconcile so it cannot place a new BUY before
+        # the final heartbeat persists the error.
+        try:
+            policy = await self._repository.active_policy(now=now)
+            if policy is not None:
+                await self._execution.reconcile(
+                    policy=policy.policy,
+                    now=now,
+                    current_error="|".join(errors) if errors else None,
+                    writer_barrier=self._renew_writer_or_raise,
+                )
+        except Exception as exc:
+            if str(exc) == "RUNTIME_WRITER_FENCE_LOST":
+                raise
+            errors.append(f"{type(exc).__name__}:{str(exc)[:440]}:EXECUTION")
+            LOGGER.exception("runtime deterministic reconcile failed")
+        heartbeated = await self._repository.heartbeat_runtime(
+            holder_id=self._holder_id,
+            fence_token=self._fence_token,
+            now=now,
+            last_error="|".join(errors)[:500] if errors else None,
+        )
+        if not heartbeated:
+            raise RuntimeError("RUNTIME_FINAL_MUTATION_BARRIER_FAILED")
+
+    async def _renew_writer_or_raise(self, *, now: datetime) -> None:
         if self._fence_token is None:
             raise RuntimeError("RUNTIME_WRITER_NOT_ACQUIRED")
         renewed = await self._repository.renew_writer_lease(
@@ -92,61 +177,79 @@ class RuntimeService:
         )
         if not renewed:
             raise RuntimeError("RUNTIME_WRITER_FENCE_LOST")
-        error: str | None = None
-        try:
-            await self._scan_if_due(now)
-            await self._queue_job_if_due(now)
-            await self._compiler.compile_once(now=now)
-            intent = await self._repository.latest_pending_intent()
-            policy = await self._repository.active_policy(now=now)
-            if intent is not None:
-                if policy is not None:
-                    await self._repository.apply_rotation_intent(
-                        intent_id=intent.intent_id,
-                        base_capital_pusd=policy.policy.base_capital_pusd,
-                        now=now,
-                    )
-            if policy is not None:
-                await self._execution.reconcile(policy=policy.policy, now=now)
-        except Exception as exc:
-            error = f"{type(exc).__name__}:{str(exc)[:500]}"
-            LOGGER.exception("runtime tick failed")
-        heartbeated = await self._repository.heartbeat_runtime(
-            holder_id=self._holder_id,
-            fence_token=self._fence_token,
-            now=now,
-            last_error=error,
-        )
-        if not heartbeated:
-            raise RuntimeError("RUNTIME_FINAL_MUTATION_BARRIER_FAILED")
 
     async def _scan_if_due(self, now: datetime) -> None:
-        due = self._last_scan is None or now - self._last_scan >= timedelta(
+        due = self._last_scan_success is None or now - self._last_scan_success >= timedelta(
             seconds=self._settings.market_scan_interval_seconds
         )
         if not due:
             return
-        signed_policy = await self._repository.active_policy(now=now)
-        strategies = await self._repository.list_strategy_states()
-        pinned_condition_ids = tuple(
-            strategy.condition_id
-            for strategy in strategies
-            if strategy.lifecycle is not Lifecycle.STOPPED
-        )
-        if signed_policy and len(pinned_condition_ids) > signed_policy.policy.max_active_markets:
-            raise RuntimeError("CURRENT_STRATEGY_COUNT_EXCEEDED")
-        snapshot = await self._scanner.scan(
-            now=now,
-            policy=None if signed_policy is None else signed_policy.policy,
-            pinned_condition_ids=pinned_condition_ids,
-        )
-        if not snapshot.candidates:
-            raise RuntimeError("PUBLIC_SCAN_EMPTY_PRESERVE_PREVIOUS")
-        replace = getattr(self._repository, "replace_markets", None)
-        if replace is None:
-            raise RuntimeError("repository cannot persist market snapshots")
-        await replace(snapshot=snapshot)
-        self._last_scan = now
+        if self._scan_failure_count and self._last_scan_attempt is not None:
+            retry_delay = timedelta(seconds=self._scan_retry_delay_seconds())
+            if now - self._last_scan_attempt < retry_delay:
+                # Keep the current tick fail-closed without issuing another public scan. Raising
+                # preserves the previous control-plane health semantics: reconcile may cancel, but
+                # it cannot silently restore BUY liquidity while the due scan remains unresolved.
+                raise _ScanRetryBackoff("PUBLIC_SCAN_RETRY_BACKOFF")
+
+        self._last_scan_attempt = now
+        try:
+            signed_policy = await self._repository.active_policy(now=now)
+            strategies = await self._repository.list_strategy_states()
+            pinned_condition_ids = tuple(
+                strategy.condition_id
+                for strategy in strategies
+                if strategy.lifecycle is not Lifecycle.STOPPED
+            )
+            if (
+                signed_policy
+                and len(pinned_condition_ids) > signed_policy.policy.max_active_markets
+            ):
+                raise RuntimeError("CURRENT_STRATEGY_COUNT_EXCEEDED")
+            # A complete public scan can otherwise span every pagination timeout plus 120 bounded
+            # book requests. Renew immediately before that I/O, enforce a wall-time deadline below
+            # the writer lease, then renew again before mutable state is reconciled or published.
+            # Timeout is a control-plane failure: keep the last immutable snapshot, cancel unsafe
+            # liquidity during reconcile, and use the normal bounded retry cadence.
+            await self._renew_writer_or_raise(now=now)
+            try:
+                async with asyncio.timeout(self._settings.market_scan_timeout_seconds):
+                    snapshot = await self._scanner.scan(
+                        now=now,
+                        policy=None if signed_policy is None else signed_policy.policy,
+                        pinned_condition_ids=pinned_condition_ids,
+                    )
+            except TimeoutError as exc:
+                await self._renew_writer_or_raise(now=now)
+                raise RuntimeError("PUBLIC_SCAN_TIMEOUT") from exc
+            except Exception as exc:
+                await self._renew_writer_or_raise(now=now)
+                raise RuntimeError(
+                    f"PUBLIC_SCAN_FAILED:{type(exc).__name__}:{str(exc)[:350]}"
+                ) from exc
+            await self._renew_writer_or_raise(now=now)
+            if not snapshot.candidates:
+                raise RuntimeError("PUBLIC_SCAN_EMPTY_PRESERVE_PREVIOUS")
+            publish = getattr(self._repository, "publish_market_snapshot", None)
+            if publish is None:
+                raise RuntimeError("repository cannot persist market snapshots")
+            assert self._fence_token is not None
+            await publish(snapshot=snapshot, writer_fence=self._fence_token)
+        except Exception as exc:
+            if str(exc) != "RUNTIME_WRITER_FENCE_LOST":
+                self._scan_failure_count += 1
+            raise
+        self._last_scan_success = now
+        self._scan_failure_count = 0
+
+    def _scan_retry_delay_seconds(self) -> int:
+        delay = self._settings.market_scan_retry_base_seconds
+        # Avoid an unbounded exponent while retaining the exact capped exponential sequence.
+        for _ in range(max(0, min(self._scan_failure_count - 1, 31))):
+            delay = min(delay * 2, self._settings.market_scan_retry_max_seconds)
+            if delay == self._settings.market_scan_retry_max_seconds:
+                break
+        return delay
 
     async def _queue_job_if_due(self, now: datetime) -> None:
         if not self._settings.agent_enabled:

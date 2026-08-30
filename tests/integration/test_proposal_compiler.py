@@ -9,7 +9,7 @@ import pytest
 from agent_poly.application.proposal_compiler import ProposalCompiler
 from agent_poly.application.records import AgentProposalRecord
 from agent_poly.config import Environment, Settings
-from agent_poly.domain.enums import AgentDecision, Lifecycle
+from agent_poly.domain.enums import AgentMode, Lifecycle
 from agent_poly.domain.models import StrategyState
 from agent_poly.persistence.memory import InMemoryRepository
 from tests.conftest import make_candidate, make_signed_policy, make_snapshot
@@ -46,12 +46,11 @@ async def seed_proposal(
     proposal = AgentProposalRecord(
         proposal_id=uuid4(),
         job_id=job.job_id,
-        decision=AgentDecision.REBALANCE,
+        mode=AgentMode.NORMAL,
         target_condition_ids=(target,),
-        rationale_by_condition={target: "higher deterministic expected daily"},
+        relative_weights=(Decimal("1"),),
         portfolio_rationale="bounded rotation",
         confidence=Decimal("0.7"),
-        risk_notes=(),
         snapshot_sha256=snapshot.sha256(),
         model_contract_sha256="model",
         provider="fake",
@@ -82,8 +81,34 @@ async def test_signed_policy_compiles_proposal_to_intent(fixed_now: datetime) ->
     assert await compiler.compile_once(now=fixed_now)
     compiled = repository.proposals[proposal.proposal_id]
     assert compiled.validation_status == "ACCEPTED"
+    assert compiled.validation_policy_sha256 == signed.policy.sha256()
     assert len(repository.pending_intents) == 1
     assert repository.pending_intents[0].additions == ("new",)
+
+
+@pytest.mark.asyncio
+async def test_zero_fills_are_not_a_compiler_admission_requirement(
+    fixed_now: datetime,
+) -> None:
+    """Selection admission depends on current deterministic evidence, not fill activity."""
+
+    repository = InMemoryRepository()
+    proposal = await seed_proposal(repository, fixed_now)
+    signed, private = make_signed_policy(fixed_now)
+    await repository.install_policy(signed_policy=signed, signature_valid=True)
+
+    assert repository.shadow_fills == []
+    compiler = ProposalCompiler(
+        repository=repository,
+        settings=compiler_settings(),
+        public_key=private.public_key(),
+    )
+    assert await compiler.compile_once(now=fixed_now)
+
+    compiled = repository.proposals[proposal.proposal_id]
+    assert compiled.validation_status == "ACCEPTED"
+    assert repository.shadow_fills == []
+    assert len(repository.pending_intents) == 1
 
 
 @pytest.mark.asyncio

@@ -29,18 +29,27 @@ def make_candidate(
     expected_daily: str = "5",
     midpoint: str = "0.50",
     minimum_capital: str = "20",
+    reward_max_spread: str | None = "0.03",
 ) -> MarketCandidate:
+    token_midpoints = (Decimal(midpoint), Decimal("1") - Decimal(midpoint))
+    token_best_bids = tuple(value - Decimal("0.01") for value in token_midpoints)
+    token_best_asks = tuple(value + Decimal("0.01") for value in token_midpoints)
     return MarketCandidate(
         condition_id=condition_id,
         question=f"Will {condition_id} resolve yes?",
         token_ids=(f"{condition_id}-yes", f"{condition_id}-no"),
-        token_midpoints=(Decimal(midpoint), Decimal("1") - Decimal(midpoint)),
+        token_midpoints=token_midpoints,
         accepting_orders=True,
         closed=False,
         neg_risk=False,
         live_sports=False,
         midpoint=Decimal(midpoint),
         expected_daily_pusd=Decimal(expected_daily),
+        reward_min_size=Decimal(minimum_capital) / sum(token_midpoints, Decimal("0")),
+        reward_max_spread=(None if reward_max_spread is None else Decimal(reward_max_spread)),
+        token_best_bids=(token_best_bids[0], token_best_bids[1]),
+        token_best_asks=(token_best_asks[0], token_best_asks[1]),
+        token_tick_sizes=(Decimal("0.01"), Decimal("0.01")),
         minimum_capital_pusd=Decimal(minimum_capital),
         competition=Decimal("100"),
         market_data_at=now,
