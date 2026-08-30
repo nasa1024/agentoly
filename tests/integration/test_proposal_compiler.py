@@ -87,6 +87,31 @@ async def test_signed_policy_compiles_proposal_to_intent(fixed_now: datetime) ->
 
 
 @pytest.mark.asyncio
+async def test_zero_fills_are_not_a_compiler_admission_requirement(
+    fixed_now: datetime,
+) -> None:
+    """Selection admission depends on current deterministic evidence, not fill activity."""
+
+    repository = InMemoryRepository()
+    proposal = await seed_proposal(repository, fixed_now)
+    signed, private = make_signed_policy(fixed_now)
+    await repository.install_policy(signed_policy=signed, signature_valid=True)
+
+    assert repository.shadow_fills == []
+    compiler = ProposalCompiler(
+        repository=repository,
+        settings=compiler_settings(),
+        public_key=private.public_key(),
+    )
+    assert await compiler.compile_once(now=fixed_now)
+
+    compiled = repository.proposals[proposal.proposal_id]
+    assert compiled.validation_status == "ACCEPTED"
+    assert repository.shadow_fills == []
+    assert len(repository.pending_intents) == 1
+
+
+@pytest.mark.asyncio
 async def test_agent_selection_is_not_authorization_without_valid_signature(
     fixed_now: datetime,
 ) -> None:

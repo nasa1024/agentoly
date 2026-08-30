@@ -14,7 +14,12 @@ from langchain_core.messages import HumanMessage
 
 from agent_poly.agent.harness import assert_harness_contract, create_bounded_agent
 from agent_poly.agent.model_factory import GuardedChatOpenAI
-from agent_poly.agent.prompts import PROMPT_VERSION, build_selection_prompt
+from agent_poly.agent.prompts import (
+    PROMPT_VERSION,
+    build_selection_prompt,
+    selection_objective_document,
+    system_prompt_sha256,
+)
 from agent_poly.agent.schemas import AgentPlanOutput
 from agent_poly.application.records import AgentJob, AgentProposalRecord
 from agent_poly.config import Environment, Settings
@@ -50,6 +55,8 @@ def model_contract_document(settings: Settings) -> dict[str, Any]:
         "reasoning_effort": settings.model_reasoning_effort,
         "base_url_origin": origin,
         "prompt_version": PROMPT_VERSION,
+        "system_prompt_sha256": system_prompt_sha256(),
+        "selection_objective": selection_objective_document(),
         "response_schema": AgentPlanOutput.model_json_schema(),
         "limits": {
             "actual_provider_calls": 2,

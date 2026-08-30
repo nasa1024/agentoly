@@ -39,8 +39,11 @@ ModelDecimal = Annotated[
 class AgentPlanOutput(BaseModel):
     """The complete model-controlled surface.
 
-    Security metadata, prices, sizes, orders, limits and lifecycle actions are intentionally
-    absent. Extra fields make the entire response invalid.
+    The model selects sustained modeled-reward-band-eligible two-sided maker liquidity; that local
+    label is not official scoring or income proof. Fills are inventory and risk events rather than
+    a success metric, and zero fills are valid. Security metadata, prices, sizes, orders, limits,
+    hedges, and lifecycle actions are intentionally absent. Extra fields make the entire response
+    invalid.
     """
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)

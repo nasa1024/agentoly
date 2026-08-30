@@ -75,13 +75,18 @@ class Settings(BaseSettings):
     agent_interval_minutes: int = Field(default=45, ge=45)
     agent_max_jobs_24h: int = Field(default=12, ge=1, le=12)
     market_scan_interval_seconds: int = Field(default=2700, ge=300)
-    market_scan_max_pages: int = Field(default=12, ge=1, le=30)
-    market_scan_book_concurrency: int = Field(default=8, ge=1, le=16)
+    market_scan_timeout_seconds: float = Field(default=20.0, ge=1.0, le=110.0)
+    market_scan_retry_base_seconds: int = Field(default=30, ge=5, le=300)
+    market_scan_retry_max_seconds: int = Field(default=300, ge=5, le=300)
+    market_scan_max_pages: int = Field(default=12, ge=1, le=12)
+    market_scan_book_concurrency: int = Field(default=8, ge=1, le=8)
     proposal_ttl_seconds: int = Field(default=600, ge=60, le=600)
     candidate_max_age_seconds: int = Field(default=300, ge=30, le=300)
     shadow_geo_allowed: bool = False
     shadow_execution_enabled: bool = False
     book_poll_interval_seconds: int = Field(default=5, ge=1, le=30)
+    book_poll_concurrency: int = Field(default=4, ge=1, le=8)
+    book_poll_batch_timeout_seconds: float = Field(default=8.0, ge=1.0, le=20.0)
     shadow_book_max_age_seconds: int = Field(default=10, ge=1, le=60)
 
     build_sha: str = "development"
@@ -147,6 +152,14 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_shadow_runtime(self) -> Settings:
+        if self.market_scan_retry_max_seconds < self.market_scan_retry_base_seconds:
+            raise ValueError("market scan retry max must be at least the retry base")
+        if self.book_poll_batch_timeout_seconds >= self.writer_lease_seconds:
+            raise ValueError("book poll batch timeout must be shorter than the writer lease")
+        if self.market_scan_timeout_seconds + 5 > self.writer_lease_seconds:
+            raise ValueError(
+                "market scan timeout must leave at least 5 seconds of writer lease margin"
+            )
         if self.poly_provider_proposal_enabled:
             if self.process_role is not ProcessRole.RUNTIME:
                 raise ValueError("only the deterministic runtime may publish provider proposals")

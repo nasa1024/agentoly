@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime
 from typing import Any
 from uuid import uuid4
@@ -13,6 +15,12 @@ from pydantic import PrivateAttr
 
 from agent_poly.agent.harness import EXCLUDED_TOOLS, create_bounded_agent
 from agent_poly.agent.model_factory import GuardedChatOpenAI, ModelFactory
+from agent_poly.agent.prompts import (
+    PROMPT_VERSION,
+    SYSTEM_PROMPT,
+    build_selection_prompt,
+    selection_objective_document,
+)
 from agent_poly.agent.runner import (
     AgentRunner,
     classify_failure,
@@ -101,6 +109,49 @@ def hold_output(**extra: Any) -> dict[str, Any]:
         "confidence": "0.2",
         **extra,
     }
+
+
+def test_reward_liquidity_objective_is_explicit_in_system_and_input_prompts(
+    fixed_now: datetime,
+) -> None:
+    lowered = SYSTEM_PROMPT.lower()
+    assert "primary objective" in lowered
+    assert "modeled-reward-band-eligible, two-sided maker liquidity" in lowered
+    assert "not official platform" in lowered
+    assert "fills, turnover, and filled notional are not success metrics" in lowered
+    normalized_prompt = " ".join(lowered.split())
+    assert "filled resting order no longer contributes its original liquidity reward" in (
+        normalized_prompt
+    )
+    assert "zero fills" in lowered and "acceptable" in lowered
+    assert "inventory/risk event" in lowered
+    assert "post-fill offset or hedge" in lowered
+
+    payload = json.loads(build_selection_prompt(make_snapshot(fixed_now)))
+    assert payload["prompt_version"] == PROMPT_VERSION == "agent-poly-selection-v4"
+    assert payload["selection_objective"] == selection_objective_document()
+    assert payload["selection_objective"]["zero_fills_acceptable"] is True
+    assert payload["selection_objective"]["official_scoring_or_income_proof"] is False
+    assert payload["selection_objective"]["agent_controls_only"] == [
+        "condition_ids",
+        "mode",
+        "relative_weights",
+    ]
+    assert (
+        "post_fill_offset_or_hedge"
+        in payload["selection_objective"]["provider_deterministic_controls"]
+    )
+    assert payload["instructions"]["provider_owns_execution_and_recovery"] is True
+
+
+def test_model_contract_binds_exact_prompt_and_reward_liquidity_objective() -> None:
+    document = model_contract_document(settings())
+    assert document["prompt_version"] == "agent-poly-selection-v4"
+    assert (
+        document["system_prompt_sha256"]
+        == hashlib.sha256(SYSTEM_PROMPT.encode("utf-8")).hexdigest()
+    )
+    assert document["selection_objective"] == selection_objective_document()
 
 
 @pytest.mark.asyncio

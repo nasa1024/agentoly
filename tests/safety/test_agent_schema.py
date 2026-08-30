@@ -16,6 +16,14 @@ def test_model_schema_uses_portable_decimal_strings_without_lookaround() -> None
     assert "(?<!" not in rendered
     assert schema["properties"]["relative_weights"]["items"]["type"] == "string"
     assert schema["properties"]["confidence"]["type"] == "string"
+    assert set(schema["properties"]) == {
+        "mode",
+        "target_condition_ids",
+        "relative_weights",
+        "portfolio_rationale",
+        "confidence",
+    }
+    assert "zero fills are valid" in schema["description"]
 
 
 def test_decimal_strings_are_parsed_exactly() -> None:
@@ -48,6 +56,49 @@ def test_agent_schema_forbids_prices_sizes_orders_and_limits() -> None:
             confidence=Decimal("0.5"),
             price="0.50",
         )
+
+
+@pytest.mark.parametrize(
+    "execution_field",
+    [
+        "price",
+        "absolute_quantity",
+        "cancel_order_id",
+        "risk_limit",
+        "private_key",
+        "hedge_quantity",
+        "replacement_order",
+    ],
+)
+def test_agent_schema_cannot_control_provider_execution(execution_field: str) -> None:
+    payload = {
+        "mode": "NORMAL",
+        "target_condition_ids": ["a"],
+        "relative_weights": ["1"],
+        "portfolio_rationale": "Select sustained reward liquidity.",
+        "confidence": "0.5",
+        execution_field: "untrusted-model-value",
+    }
+
+    with pytest.raises(ValidationError, match="extra_forbidden"):
+        AgentPlanOutput.model_validate(payload)
+
+
+@pytest.mark.parametrize("mode", [AgentMode.NORMAL, AgentMode.CAUTIOUS])
+def test_zero_fills_do_not_invalidate_a_liquidity_selection(mode: AgentMode) -> None:
+    output = AgentPlanOutput(
+        mode=mode,
+        target_condition_ids=["a"],
+        relative_weights=["1"],
+        portfolio_rationale=(
+            "Maintain reward-eligible resting liquidity; zero fills are acceptable."
+        ),
+        confidence="0.7",
+    )
+
+    assert output.target_condition_ids == ["a"]
+    assert "fill" not in AgentPlanOutput.model_fields
+    assert "filled_notional" not in AgentPlanOutput.model_fields
 
 
 def test_hold_cannot_smuggle_targets() -> None:

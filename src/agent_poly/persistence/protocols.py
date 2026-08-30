@@ -151,6 +151,10 @@ class WorkerRepository(Protocol):
 
 
 class RuntimeRepository(Protocol):
+    async def publish_market_snapshot(
+        self, *, snapshot: FrozenCandidateSnapshot, writer_fence: int
+    ) -> None: ...
+
     async def list_markets(self, *, limit: int = 100) -> list[MarketCandidate]: ...
 
     async def list_strategy_states(self) -> tuple[StrategyState, ...]: ...
@@ -167,10 +171,12 @@ class RuntimeRepository(Protocol):
 
     async def put_managed_order(self, order: ManagedOrder) -> None: ...
 
-    async def set_account_unknown(self, *, reason: str, now: datetime) -> None: ...
+    async def set_account_unknown(
+        self, *, reason: str, now: datetime, writer_fence: int
+    ) -> None: ...
 
     async def initialize_shadow_accounting(
-        self, *, initial_cash_pusd: object, now: datetime
+        self, *, initial_cash_pusd: object, now: datetime, writer_fence: int
     ) -> None: ...
 
     async def reserve(self, intent_id: str, amount: object) -> bool: ...
@@ -183,8 +189,42 @@ class RuntimeRepository(Protocol):
 
     async def put_shadow_fill(self, fill: Any) -> None: ...
 
+    async def commit_shadow_submit(
+        self,
+        *,
+        order: ManagedOrder,
+        shadow_order: Any,
+        now: datetime,
+        writer_fence: int,
+    ) -> ManagedOrder: ...
+
+    async def commit_shadow_submit_pair(
+        self,
+        *,
+        orders: tuple[ManagedOrder, ManagedOrder],
+        shadow_orders: tuple[Any, Any],
+        now: datetime,
+        writer_fence: int,
+    ) -> tuple[ManagedOrder, ManagedOrder]: ...
+
+    async def commit_shadow_cancel(
+        self,
+        *,
+        order: ManagedOrder,
+        shadow_order: Any,
+        now: datetime,
+        writer_fence: int,
+    ) -> ManagedOrder: ...
+
     async def apply_shadow_fill(
-        self, *, order: ManagedOrder, fill: Any, book: Any, now: datetime, writer_fence: int
+        self,
+        *,
+        order: ManagedOrder,
+        fill: Any,
+        book: Any,
+        now: datetime,
+        writer_fence: int,
+        sibling_cancellations: tuple[tuple[ManagedOrder, Any], ...] = (),
     ) -> ManagedOrder | None: ...
 
     async def stop_flat_close_only_strategies(self, *, writer_fence: int, now: datetime) -> int: ...
