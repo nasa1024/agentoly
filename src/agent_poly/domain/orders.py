@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Protocol
 
 from agent_poly.domain.enums import OrderSide, OrderStatus
@@ -92,7 +93,7 @@ class OrderManager:
                 local_order_id=local_order_id,
                 intent=intent,
                 status=OrderStatus.REJECTED,
-                reservation_pusd=0,
+                reservation_pusd=Decimal("0"),
                 updated_at=now,
                 reason=result.rejection_reason or "PLATFORM_REJECTED",
             )
@@ -143,7 +144,7 @@ class OrderManager:
         return order.model_copy(
             update={
                 "status": OrderStatus.CANCELLED,
-                "reservation_pusd": 0,
+                "reservation_pusd": Decimal("0"),
                 "updated_at": now,
                 "reason": None,
             }

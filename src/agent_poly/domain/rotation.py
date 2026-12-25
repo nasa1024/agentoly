@@ -8,12 +8,19 @@ from pydantic import Field, field_validator
 
 from agent_poly.domain.enums import AgentDecision, Lifecycle
 from agent_poly.domain.models import (
+    REWARD_MIN_SIZE_BUFFER,
     DecimalModel,
     FrozenCandidateSnapshot,
     MarketCandidate,
     StrategyState,
 )
 from agent_poly.domain.policy import RotationPolicyV1, SignedRotationPolicy
+from agent_poly.domain.rewards import (
+    DEFAULT_COMPLETE_SET_MARGIN,
+    DEFAULT_HALF_SPREAD,
+    deterministic_pair_buy_prices,
+    reward_sized_pair_quantity,
+)
 from agent_poly.domain.types import require_utc
 
 
@@ -164,10 +171,48 @@ class RotationValidator:
             reasons.append(f"NEG_RISK_INELIGIBLE:{prefix}")
         if candidate.live_sports:
             reasons.append(f"LIVE_SPORTS_INELIGIBLE:{prefix}")
-        if not policy.min_midpoint <= candidate.midpoint <= policy.max_midpoint:
+        if any(
+            not policy.min_midpoint <= midpoint <= policy.max_midpoint
+            for midpoint in candidate.token_midpoints
+        ):
             reasons.append(f"MIDPOINT_OUTSIDE_ENVELOPE:{prefix}")
         if candidate.expected_daily_pusd <= 0 or candidate.competition <= 0:
             reasons.append(f"ECONOMICS_INELIGIBLE:{prefix}")
+        if candidate.reward_min_size is None:
+            reasons.append(f"REWARD_MIN_SIZE_UNAVAILABLE:{prefix}")
+        elif (
+            reward_sized_pair_quantity(
+                base_capital=policy.base_capital_pusd,
+                token_prices=candidate.token_midpoints,
+                reward_min_size=candidate.reward_min_size,
+                minimum_size_buffer=REWARD_MIN_SIZE_BUFFER,
+            )
+            is None
+        ):
+            reasons.append(f"REWARD_BUFFERED_MINIMUM_EXCEEDS_BASE:{prefix}")
+        if candidate.reward_max_spread is None:
+            reasons.append(f"REWARD_MAX_SPREAD_UNAVAILABLE:{prefix}")
+        elif not Decimal("0") < candidate.reward_max_spread <= Decimal("1"):
+            reasons.append(f"REWARD_MAX_SPREAD_INVALID:{prefix}")
+        if (
+            candidate.token_best_bids is None
+            or candidate.token_best_asks is None
+            or candidate.token_tick_sizes is None
+        ):
+            reasons.append(f"QUOTE_EVIDENCE_UNAVAILABLE:{prefix}")
+        elif (
+            deterministic_pair_buy_prices(
+                midpoints=candidate.token_midpoints,
+                best_bids=candidate.token_best_bids,
+                best_asks=candidate.token_best_asks,
+                tick_sizes=candidate.token_tick_sizes,
+                max_spread=candidate.reward_max_spread,
+                default_half_spread=DEFAULT_HALF_SPREAD,
+                complete_set_margin=DEFAULT_COMPLETE_SET_MARGIN,
+            )
+            is None
+        ):
+            reasons.append(f"REWARD_PAIR_NOT_QUOTEABLE:{prefix}")
         if candidate.minimum_capital_pusd > policy.base_capital_pusd:
             reasons.append(f"MINIMUM_CAPITAL_EXCEEDS_BASE:{prefix}")
         horizon_start = datetime.combine(

@@ -13,7 +13,10 @@ from pydantic import (
 )
 
 from agent_poly.domain.enums import AccountState, Lifecycle, OrderSide, OrderStatus
+from agent_poly.domain.rewards import price_is_tick_aligned, valid_tick_size
 from agent_poly.domain.types import decimal_value, require_utc, sha256_json
+
+REWARD_MIN_SIZE_BUFFER = Decimal("1.15")
 
 
 class StrictModel(BaseModel):
@@ -45,6 +48,17 @@ class MarketCandidate(DecimalModel):
     live_sports: bool
     midpoint: Decimal
     expected_daily_pusd: Decimal
+    reward_min_size: Decimal | None = None
+    reward_max_spread: Decimal | None = Field(
+        default=None,
+        description=(
+            "Official sampling rewards.max_spread normalized from cents to a price-distance "
+            "fraction by dividing by 100; an eligibility-band input, not order-scoring proof"
+        ),
+    )
+    token_best_bids: tuple[Decimal, Decimal] | None = None
+    token_best_asks: tuple[Decimal, Decimal] | None = None
+    token_tick_sizes: tuple[Decimal, Decimal] | None = None
     minimum_capital_pusd: Decimal
     competition: Decimal
     market_data_at: datetime
@@ -58,6 +72,38 @@ class MarketCandidate(DecimalModel):
     @classmethod
     def decimals_only(cls, value: Decimal, info: object) -> Decimal:
         return decimal_value(value, field=getattr(info, "field_name", "decimal"))
+
+    @field_validator("reward_min_size", mode="before")
+    @classmethod
+    def reward_size(cls, value: Decimal | None) -> Decimal | None:
+        if value is None:
+            return None
+        result = decimal_value(value, field="reward_min_size")
+        if result <= 0:
+            raise ValueError("reward min size must be positive when known")
+        return result
+
+    @field_validator("reward_max_spread", mode="before")
+    @classmethod
+    def reward_spread(cls, value: Decimal | None) -> Decimal | None:
+        if value is None:
+            return None
+        result = decimal_value(value, field="reward_max_spread")
+        if not Decimal("0") < result <= Decimal("1"):
+            raise ValueError("normalized reward max spread must be in (0, 1] when known")
+        return result
+
+    @field_validator("token_best_bids", "token_best_asks", "token_tick_sizes", mode="before")
+    @classmethod
+    def token_quote_evidence(cls, value: object, info: object) -> tuple[Decimal, Decimal] | None:
+        if value is None:
+            return None
+        if not isinstance(value, (tuple, list)) or len(value) != 2:
+            raise ValueError(f"{getattr(info, 'field_name', 'token evidence')} requires two values")
+        return (
+            decimal_value(value[0], field=getattr(info, "field_name", "token evidence")),
+            decimal_value(value[1], field=getattr(info, "field_name", "token evidence")),
+        )
 
     @field_validator("token_midpoints", mode="before")
     @classmethod
@@ -76,9 +122,36 @@ class MarketCandidate(DecimalModel):
         return require_utc(value, field=getattr(info, "field_name", "timestamp"))
 
     @model_validator(mode="after")
-    def distinct_tokens(self) -> MarketCandidate:
+    def binary_market_invariants(self) -> MarketCandidate:
         if len(self.token_ids) != 2 or self.token_ids[0] == self.token_ids[1]:
             raise ValueError("binary candidates require two distinct token IDs")
+        if self.reward_min_size is not None:
+            expected_minimum_capital = self.reward_min_size * sum(
+                self.token_midpoints, Decimal("0")
+            )
+            if self.minimum_capital_pusd != expected_minimum_capital:
+                raise ValueError("minimum capital must bind reward min size and both token prices")
+        quote_fields = (self.token_best_bids, self.token_best_asks, self.token_tick_sizes)
+        if any(value is not None for value in quote_fields):
+            if any(value is None for value in quote_fields):
+                raise ValueError("token best bids, asks and tick sizes must be supplied together")
+            assert self.token_best_bids is not None
+            assert self.token_best_asks is not None
+            assert self.token_tick_sizes is not None
+            for best_bid, best_ask, tick_size in zip(
+                self.token_best_bids,
+                self.token_best_asks,
+                self.token_tick_sizes,
+                strict=True,
+            ):
+                if not Decimal("0") < best_bid < best_ask < Decimal("1"):
+                    raise ValueError("token touch must be an open, non-crossed book")
+                if not valid_tick_size(tick_size):
+                    raise ValueError("token tick size must define a finite price grid")
+                if not price_is_tick_aligned(best_bid, tick_size) or not price_is_tick_aligned(
+                    best_ask, tick_size
+                ):
+                    raise ValueError("token touch prices must align with the token tick size")
         return self
 
     def token_midpoint(self, token_id: str) -> Decimal:

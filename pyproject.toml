@@ -25,6 +25,7 @@ agent-poly-worker = "agent_poly.agent.worker:run"
 agent-poly-policy = "agent_poly.cli.policy:main"
 agent-poly-model-contract = "agent_poly.cli.model_contract:main"
 agent-poly-migrate = "agent_poly.cli.migrate:main"
+agent-poly-provider-proposal = "agent_poly.cli.provider_proposal:main"
 
 [dependency-groups]
 dev = [

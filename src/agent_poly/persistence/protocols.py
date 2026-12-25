@@ -38,6 +38,8 @@ class ControlRepository(Protocol):
 
     async def list_agent_proposals(self, *, limit: int = 100) -> list[AgentProposalRecord]: ...
 
+    async def get_agent_proposal(self, *, proposal_id: UUID) -> AgentProposalRecord | None: ...
+
     async def get_latest_snapshot(self) -> FrozenCandidateSnapshot | None: ...
 
     async def list_markets(self, *, limit: int = 100) -> list[MarketCandidate]: ...
@@ -149,6 +151,10 @@ class WorkerRepository(Protocol):
 
 
 class RuntimeRepository(Protocol):
+    async def publish_market_snapshot(
+        self, *, snapshot: FrozenCandidateSnapshot, writer_fence: int
+    ) -> None: ...
+
     async def list_markets(self, *, limit: int = 100) -> list[MarketCandidate]: ...
 
     async def list_strategy_states(self) -> tuple[StrategyState, ...]: ...
@@ -165,10 +171,12 @@ class RuntimeRepository(Protocol):
 
     async def put_managed_order(self, order: ManagedOrder) -> None: ...
 
-    async def set_account_unknown(self, *, reason: str, now: datetime) -> None: ...
+    async def set_account_unknown(
+        self, *, reason: str, now: datetime, writer_fence: int
+    ) -> None: ...
 
     async def initialize_shadow_accounting(
-        self, *, initial_cash_pusd: object, now: datetime
+        self, *, initial_cash_pusd: object, now: datetime, writer_fence: int
     ) -> None: ...
 
     async def reserve(self, intent_id: str, amount: object) -> bool: ...
@@ -181,8 +189,42 @@ class RuntimeRepository(Protocol):
 
     async def put_shadow_fill(self, fill: Any) -> None: ...
 
+    async def commit_shadow_submit(
+        self,
+        *,
+        order: ManagedOrder,
+        shadow_order: Any,
+        now: datetime,
+        writer_fence: int,
+    ) -> ManagedOrder: ...
+
+    async def commit_shadow_submit_pair(
+        self,
+        *,
+        orders: tuple[ManagedOrder, ManagedOrder],
+        shadow_orders: tuple[Any, Any],
+        now: datetime,
+        writer_fence: int,
+    ) -> tuple[ManagedOrder, ManagedOrder]: ...
+
+    async def commit_shadow_cancel(
+        self,
+        *,
+        order: ManagedOrder,
+        shadow_order: Any,
+        now: datetime,
+        writer_fence: int,
+    ) -> ManagedOrder: ...
+
     async def apply_shadow_fill(
-        self, *, order: ManagedOrder, fill: Any, book: Any, now: datetime, writer_fence: int
+        self,
+        *,
+        order: ManagedOrder,
+        fill: Any,
+        book: Any,
+        now: datetime,
+        writer_fence: int,
+        sibling_cancellations: tuple[tuple[ManagedOrder, Any], ...] = (),
     ) -> ManagedOrder | None: ...
 
     async def stop_flat_close_only_strategies(self, *, writer_fence: int, now: datetime) -> int: ...
@@ -215,6 +257,8 @@ class RuntimeRepository(Protocol):
 
     async def pending_proposal(self, *, now: datetime) -> AgentProposalRecord | None: ...
 
+    async def get_agent_proposal(self, *, proposal_id: UUID) -> AgentProposalRecord | None: ...
+
     async def job_snapshot(self, *, job_id: UUID) -> FrozenCandidateSnapshot | None: ...
 
     async def record_proposal_validation(
@@ -222,6 +266,7 @@ class RuntimeRepository(Protocol):
         *,
         proposal_id: UUID,
         status: str,
+        policy_sha256: str | None,
         reasons: tuple[str, ...],
         intent: RotationIntentRecord | None,
     ) -> None: ...
@@ -229,3 +274,34 @@ class RuntimeRepository(Protocol):
     async def apply_rotation_intent(
         self, *, intent_id: UUID, base_capital_pusd: object, now: datetime
     ) -> bool: ...
+
+
+class ProviderPublicationRepository(Protocol):
+    """Persistence required by the explicit, operator-triggered Provider bridge."""
+
+    async def get_agent_proposal(self, *, proposal_id: UUID) -> AgentProposalRecord | None: ...
+
+    async def pin_idempotent_request(
+        self,
+        *,
+        scope: str,
+        key: str,
+        request_sha256: str,
+        expires_at: datetime,
+    ) -> bool:
+        """Durably pin a key to one request without recording a terminal response."""
+        ...
+
+    async def get_idempotent_response(
+        self, *, scope: str, key: str, request_sha256: str, now: datetime
+    ) -> IdempotentResponse | None: ...
+
+    async def put_idempotent_response(
+        self,
+        *,
+        scope: str,
+        key: str,
+        request_sha256: str,
+        response: IdempotentResponse,
+        expires_at: datetime,
+    ) -> None: ...

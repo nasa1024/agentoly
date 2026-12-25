@@ -9,7 +9,7 @@ from agent_poly.agent.runner import AgentFailure, AgentRunResult
 from agent_poly.agent.worker import AgentWorker
 from agent_poly.application.records import AgentProposalRecord
 from agent_poly.config import Environment, Settings
-from agent_poly.domain.enums import AgentDecision
+from agent_poly.domain.enums import AgentMode
 from agent_poly.persistence.memory import InMemoryRepository
 from tests.conftest import make_snapshot
 
@@ -59,12 +59,11 @@ async def test_worker_completes_with_same_lease_token(
     proposal = AgentProposalRecord(
         proposal_id=uuid4(),
         job_id=job.job_id,
-        decision=AgentDecision.HOLD,
+        mode=AgentMode.HOLD,
         target_condition_ids=(),
-        rationale_by_condition={},
+        relative_weights=(),
         portfolio_rationale="hold",
         confidence="0",
-        risk_notes=(),
         snapshot_sha256=snapshot.sha256(),
         model_contract_sha256="contract",
         provider="fake",
@@ -134,12 +133,11 @@ async def test_worker_holds_stale_snapshot_before_model_call(
     proposal = AgentProposalRecord(
         proposal_id=uuid4(),
         job_id=job.job_id,
-        decision=AgentDecision.HOLD,
+        mode=AgentMode.HOLD,
         target_condition_ids=(),
-        rationale_by_condition={},
+        relative_weights=(),
         portfolio_rationale="must not run",
         confidence="0",
-        risk_notes=(),
         snapshot_sha256=snapshot.sha256(),
         model_contract_sha256="contract",
         provider="fake",

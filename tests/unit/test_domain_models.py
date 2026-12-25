@@ -23,6 +23,32 @@ def test_decimal_serializes_as_string(fixed_now: datetime) -> None:
     payload = candidate.model_dump(mode="json")
     assert payload["midpoint"] == "0.50"
     assert payload["expected_daily_pusd"] == "5"
+    assert payload["reward_max_spread"] == "0.03"
+
+
+@pytest.mark.parametrize(
+    "invalid_spread",
+    [Decimal("0"), Decimal("-0.01"), Decimal("1.0001"), Decimal("NaN")],
+)
+def test_reward_max_spread_requires_a_normalized_positive_price_fraction(
+    fixed_now: datetime,
+    invalid_spread: Decimal,
+) -> None:
+    values = make_candidate(fixed_now).model_dump(mode="python")
+    values["reward_max_spread"] = invalid_spread
+
+    with pytest.raises(ValidationError, match="reward_max_spread|normalized reward"):
+        MarketCandidate(**values)
+
+
+def test_legacy_candidate_may_represent_unknown_reward_max_spread(fixed_now: datetime) -> None:
+    candidate = make_candidate(fixed_now, reward_max_spread=None)
+
+    assert candidate.reward_max_spread is None
+    assert (
+        "dividing by 100"
+        in MarketCandidate.model_json_schema()["properties"]["reward_max_spread"]["description"]
+    )
 
 
 def test_snapshot_hash_is_order_and_value_bound(fixed_now: datetime) -> None:
